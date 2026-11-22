@@ -72,7 +72,6 @@ make lint            # the style guide, checked (whole tree, or FILES=fs/ext4.c)
 make                 # the bootable disk image, velvet.img, with philemon fetched to write it
 make run             # boot it in qemu (CPUS=4, MEM=2G)
 make test            # the host test suites and the checkers (no qemu needed)
-make boottest        # boot it, install it on a blank drive, check its root, boot the copy
 make kselftest       # run the selftests in ring 3, as guest or as root (TARGETS=sched for one)
 make kernelrelease   # print the version
 ```
@@ -104,7 +103,7 @@ about the project and pages about the code:
 - [**code style**](docs/coding-style.rst): how to write the code, name things, comment, and handle errors; where a header lives; the TODO/FIXME convention, and `make lint`
 - [**contributing**](docs/contributing.rst): what belongs here, the workflow, commit messages, sign-off, review, patches by email, and the rule that **ci is the gate**
 - [**building**](docs/building.rst): the toolchain, every make target, running it, and building it from another tree
-- [**testing**](docs/testing.rst): the host suites, the checks against other implementations, and the boot test
+- [**testing**](docs/testing.rst): the host suites, the checks against other implementations, and the selftests
 - [**selftests**](docs/dev-tools/kselftest.rst): running them, writing one, and what a failing one means
 - [**layout**](docs/layout.rst): the source tree, the headers, and the subsystem map
 - [**releases**](docs/versioning.rst): how versions are cut, and what a release promises

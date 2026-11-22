@@ -38,7 +38,7 @@ and for a project this size it is often the most useful one. say:
 - the version, from the boot banner or ``make kernelrelease``;
 - what you did, what you expected, what happened;
 - the serial log, if the machine got far enough to write one (``make
-  boottest`` leaves one in ``bin/*-boottest.log``);
+  kselftest`` leaves one in ``bin/velvet-kselftest.log``);
 - the exact command that failed, if it was the build.
 
 **propose a feature.** a new feature needs a conversation before it is a
@@ -69,8 +69,7 @@ sees it:
 
    make            # the boot image, velvet.img
    make test       # the host suites; no qemu, about a second
-   make boottest   # boot in qemu, power off, and check the disk it ran on
-   make kselftest  # run the selftests in ring 3, as guest
+   make kselftest  # the selftests in ring 3, then the way down and the disk
 
 `building`_ has the toolchain and every target. if ``make test`` does not
 pass on your machine before your change, fix that first; you cannot tell your
@@ -96,8 +95,8 @@ the workflow
 
 #. **write the commit messages** as described below.
 
-#. **run the checks locally**: ``make test``, ``make``, ``make boottest``,
-   ``make kselftest``. the same commands CI runs.
+#. **run the checks locally**: ``make test``, ``make``, ``make kselftest``.
+   the same commands CI runs.
 
 #. **push and open the pull request** against ``master``. its description
    reads like a cover letter. for one commit, it is that commit's message,
@@ -229,7 +228,7 @@ the rules that come with it:
   top.
 - **a patch is a patch.** arriving by mail does not lower the standard it is
   held to: `code style <coding-style.rst>`_ applies, and so do ``make lint``,
-  ``make test``, ``make boottest`` and ``make kselftest``.
+  ``make test`` and ``make kselftest``.
 
 if enough people want it, this becomes a real mailing list. `patchwork`_ would
 track the patches, and `public-inbox`_ would keep an archive that is

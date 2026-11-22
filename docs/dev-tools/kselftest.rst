@@ -152,7 +152,7 @@ and answer ``/init`` with its name:
 ``all`` is every test, and ``timeout=SECONDS`` gives each longer than 30.
 its TAP goes to the screen between whatever the kernel prints while it
 runs, which is often the part worth reading. ``none`` runs nothing and
-powers the machine off, which is the boot test's answer.
+powers the machine off.
 
 timeouts and panics
 -------------------

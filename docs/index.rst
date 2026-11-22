@@ -42,7 +42,7 @@ about the project
 - `building <building.rst>`_: the toolchain, every make target, running
   it, and building it from inside another tree.
 - `testing <testing.rst>`_: the host suites, the checks against other
-  implementations, the boot test, and what CI runs.
+  implementations, the selftests, and what CI runs.
 - `layout <layout.rst>`_: the source tree and the subsystem map.
 - `releases <versioning.rst>`_: how versions are cut, and why they are not
   in the log.

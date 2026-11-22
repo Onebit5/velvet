@@ -4,7 +4,7 @@ SUBLEVEL = 10
 KERNELRELEASE = $(VERSION).$(PATCHLEVEL).$(SUBLEVEL)
 
 # velvet build. needs gcc, nasm, make and python3. `make run` and
-# `make boottest` additionally need qemu.
+# `make kselftest` additionally need qemu.
 #
 # targets:
 #   make            -> the bootable image, velvet.img
@@ -13,7 +13,7 @@ KERNELRELEASE = $(VERSION).$(PATCHLEVEL).$(SUBLEVEL)
 #   make tools      -> the C build tools, bin/tests/
 #   make run        -> boot it in qemu (CPUS=4, MEM=2G, QEMU_EXTRA=...)
 #   make test       -> the host suites and every checker
-#   make boottest   -> boot it headless, power it off, and check what it left
+#   make kselftest  -> the selftests, in ring 3 on the booted image
 #   make kernelrelease -> print the version
 #   make clean
 #
@@ -1015,11 +1015,6 @@ arch-check:
 	   $(ARCH_CC) $(ARCH_FLAGS) "$$f" -o $(OBJROOT)/archcheck/`basename $$f`.o || exit 1; \
 	 done
 	@echo "  arch-check  ok: $(ARCH) compiles. whether it is correct still needs a machine"
-
-# boot the image, power it off, and check the disk it ran on. needs qemu
-.PHONY: boottest
-boottest: $(BOOTIMG) $(T)/mkext4 $(T)/fsckext4
-	./tools/boottest.sh $(BOOTIMG)
 
 # the selftests, run where a program is run: the image booted headless
 # with a fresh copy of the disk `make run` boots, its /init told which to

@@ -25,8 +25,7 @@ requirements
   the libc has to be built for any x86_64, as the programs are: the one
   in ubuntu's amd64v3 archive is built for a cpu with avx2, and a
   selftest linked with it stops at its first avx2 instruction
-- ``qemu-system-x86_64``, only for ``make run``, ``make boottest`` and
-  ``make kselftest``
+- ``qemu-system-x86_64``, only for ``make run`` and ``make kselftest``
 
 on fedora:
 
@@ -108,14 +107,6 @@ the targets
 ``make test``
    the host test suites and every checker. no qemu, about a minute. this is
    the same command CI runs first, and `testing`_ is the full account.
-
-``make boottest``
-   build the image, boot it headless, have it install itself onto a blank
-   drive and check its own root, let it power itself off, check the serial
-   log for every step of both and the disk it ran on for a checker's
-   verdict, and boot the drive it installed. needs qemu. the serial logs
-   are written to ``bin/*-boottest*.log``, which is what CI uploads when
-   the run fails.
 
 ``make fuzz``
    the parsers that read from the wire and from disks, fed random and

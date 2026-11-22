@@ -39,7 +39,8 @@ until 1.0.0 the rule that makes a number worth anything is simple:
 
 a version that only builds, or only passes its tests, is not a version. the
 number is a claim about a disk, and the claim is checked the same way
-everything else is, by the boot test in CI. that is why there are eighty-odd
+everything else is, in CI, which boots it to run the selftests and fails
+when it does not come up. that is why there are eighty-odd
 of them instead of five, and why a release is cut only when the machine it
 names has been watched to start.
 

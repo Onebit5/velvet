@@ -44,12 +44,12 @@ make run
 
 ## the output
 
-<!-- the serial log, or what is on the screen. bin/*-boottest.log if the boot
-     test produced it. if it panicked, the whole panic: the backtrace is the
-     useful part, and the registers above it. -->
+<!-- the serial log, or what is on the screen. bin/velvet-kselftest.log if
+     the selftests produced it. if it panicked, the whole panic: the
+     backtrace is the useful part, and the registers above it. -->
 
 ## does the suite see it?
 
 - [ ] `make test` fails
-- [ ] `make boottest` fails
+- [ ] `make kselftest` fails
 - [ ] it only happens by hand
