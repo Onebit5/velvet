@@ -1023,15 +1023,18 @@ boottest: $(BOOTIMG) $(T)/mkext4 $(T)/fsckext4
 
 # the selftests, run where a program is run: the image booted headless
 # with a fresh copy of the disk `make run` boots, its /init told which to
-# run, each run as guest, and every result read back as TAP. needs qemu.
+# run, each run as guest, and every result read back as TAP. then the
+# machine powering itself off, and that copy of the disk checked on the
+# build machine by fsckext4 and readext4.py. needs qemu.
 #
 #   make kselftest                  every test
 #   make kselftest TARGETS=sched    the tests of one subsystem
 TARGETS ?= $(sort $(patsubst %/,%,$(dir $(SELFTESTS))))
 
 .PHONY: kselftest
-kselftest: $(BOOTIMG) $(DISK)
-	@python3 $(SELFTEST_DIR)/run_kselftest.py --disk $(DISK) $(BOOTIMG) \
+kselftest: $(BOOTIMG) $(DISK) $(T)/fsckext4
+	@python3 $(SELFTEST_DIR)/run_kselftest.py --disk $(DISK) \
+		--fsck $(T)/fsckext4 $(BOOTIMG) \
 		$(filter $(addsuffix /%,$(TARGETS)),$(SELFTESTS))
 
 clean:

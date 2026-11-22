@@ -44,7 +44,7 @@ lines:
 .. code-block:: text
 
    TAP version 13
-   1..1
+   1..4
    # timeout set to 30
    # selftests: sched: wait
    # TAP version 13
@@ -58,9 +58,24 @@ lines:
    # ok 7 and with none left, any child is none
    # # Totals: pass:7 fail:0 xfail:0 xpass:0 skip:0 error:0
    ok 1 selftests: sched: wait
-   # Totals: pass:1 fail:0
+   ok 2 shutdown: the machine powered itself off
+   ok 3 shutdown: partition 1 of the disk is clean afterwards
+   ok 4 shutdown: partition 2 of the disk is clean afterwards
+   # Totals: pass:4 fail:0
 
-``make kselftest`` fails when any test does. the whole serial log of the
+the results after the tests' own are the machine going down. ``/init``
+powers it off after the last test, and the run checks that it did: that
+qemu ended, with the kernel's last line before a power off in the log
+and no panic, within 60 seconds. a reset ends qemu too, and does not
+get as far as that line. then, with the machine down, every ext4
+filesystem on its copy of the disk is checked from the build machine:
+its superblock no longer asks for its journal to be replayed, which a
+mount sets and only an unmount clears, and ``fsckext4`` and
+``tools/readext4.py``, which share no line with the driver, find
+nothing wrong with it. a shutdown that left a filesystem mounted, or
+anything half written, shows there and nowhere else.
+
+``make kselftest`` fails when any of it does. the whole serial log of the
 run, everything the kernel printed included, is kept in
 ``bin/velvet-kselftest.log``.
 
@@ -117,7 +132,9 @@ with the tests named one by one:
    python3 tools/testing/selftests/run_kselftest.py --timeout 60 velvet.img x86_64/fault
    python3 tools/testing/selftests/run_kselftest.py --disk disk.img velvet.img fs/sync
 
-without ``--disk`` the machine has the boot medium and nothing else.
+without ``--disk`` the machine has the boot medium and nothing else, and
+the power off is the only result after the tests. with it, the disk is
+checked by ``bin/tests/fsckext4``, or by the checker ``--fsck`` names.
 
 the machine has 2 cpus unless ``CPUS`` says otherwise:
 ``make kselftest CPUS=4``.
