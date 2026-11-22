@@ -5,9 +5,8 @@
  * the filesystem at /, checked from the machine: the partition under it
  * read by the byte, under the filesystem mounted on it, by the same
  * checker the host runs on that partition once the machine is down. the
- * checker's report is passed on whole, so what it said here can be held
- * against what it says there. this test is installed so only root may
- * run it.
+ * checker's report is passed on whole. this test is installed so only
+ * root may run it.
  */
 
 #include "../kselftest.h"
@@ -114,7 +113,7 @@ int main(int i_argc, char **pp_argv)
     int i_status = (b_dev && b_checker)
                    ? check(s_arr_report, sizeof s_arr_report) : -1;
     bool b_clean = strstr(s_arr_report, "nothing wrong with it") != NULL;
-    /* the report, a line at a time, marked so the boot test can find it */
+    /* the report, a line at a time, as the checker's among the rest */
     for (char *str_line = strtok(s_arr_report, "\n"); str_line != NULL;
          str_line = strtok(NULL, "\n")) {
         ksft_print_msg("checker: %s\n", str_line);
