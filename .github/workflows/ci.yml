@@ -56,22 +56,18 @@ jobs:
           qemu-system-x86_64 --version | head -1
 
       # the fast feedback first: these are ordinary linux programs and
-      # they catch most of what a boot test would
+      # they catch most of what the selftests would
       - name: host tests
         run: make test
 
       - name: build the kernel
         run: make
 
-      # philemon writes a disk image and that is what boots. the medium in
-      # it has no programs, so this is the kernel on its own
-      - name: boot test
-        run: make boottest
-
       # and ring 3, from where a program stands: the selftests, built
       # with musl, a libc that has never heard of this kernel, and run as
       # guest. one that fails is a program broken somewhere, and the
-      # kernel does not break userspace
+      # kernel does not break userspace. after them the machine powers
+      # itself off, and the disk they used is checked from the runner
       - name: selftests
         run: make kselftest
 
@@ -82,6 +78,5 @@ jobs:
           name: velvet-boot
           path: |
             velvet.img
-            bin/*-boottest*.log
             bin/*-kselftest.log
           if-no-files-found: warn

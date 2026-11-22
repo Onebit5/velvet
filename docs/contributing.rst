@@ -314,12 +314,10 @@ the second job, ``build-and-test``, installs the toolchain and then, in order:
 ``make``
    the kernel and the boot image, with the machine's gcc, nasm and ld.
 
-``make boottest``
-   boot the image headless in qemu, tell its ``/init`` to run nothing, let
-   it power itself off, and check the log and the disk it ran on.
-
 ``make kselftest``
-   boot it again and have its ``/init`` run the selftests in ring 3, as guest.
+   boot the image headless in qemu and have its ``/init`` run the
+   selftests in ring 3, as guest, then check that the machine powered
+   itself off and that the disk they used was left unmounted and clean.
    a selftest that fails is a promise to programs broken, and the change
    that broke it is what gets fixed: the kernel does not break userspace.
    `kernel selftests <dev-tools/kselftest.rst>`_ has the rest.

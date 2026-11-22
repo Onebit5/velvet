@@ -220,8 +220,7 @@ suite passing on its own does not mean the tree is clean.
 what CI does with all of this
 -----------------------------
 
-the workflow runs, in order: ``make test``, ``make``, ``make boottest``,
-``make kselftest``.
+the workflow runs, in order: ``make test``, ``make``, ``make kselftest``.
 see `ci is the gate <contributing.rst>`_ for what happens when one of them
 fails, which is: the pull request does not merge.
 
