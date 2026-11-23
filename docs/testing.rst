@@ -157,14 +157,15 @@ the static checks
 
 the one that needs a machine. the kernel's selftests: programs in
 ``tools/testing/selftests/`` that check from ring 3 what the kernel
-promises ring 3, built against the uapi headers alone and run on the
-booted image as guest. a machine that cannot boot runs none of them,
-and one that panics anywhere fails the run, so the boot is checked by
-every run of them. after the last, the run checks that the machine
-powered itself off, and that the disk the tests used was left unmounted
-and clean, read on the build machine by ``fsckext4`` and
-``readext4.py``. the kernel is checked by what programs on it can see,
-and the programs a system ships are that system's to check.
+promises ring 3, built against the uapi headers alone and run as guest
+on the kernel qemu starts, with no loader. a machine that cannot boot
+runs none of them, and one that panics anywhere fails the run, so the
+boot is checked by every run of them. after the last, the run checks
+that the machine powered itself off, and that the disk the tests used
+was left unmounted and clean, read on the build machine by
+``fsckext4`` and ``readext4.py``. the kernel is checked by what programs
+on it can see, and the programs a system ships are that system's to
+check.
 
 .. code-block:: sh
 

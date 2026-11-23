@@ -23,12 +23,14 @@ to build the tests and run them:
 
    make kselftest
 
-there is nothing to install. the tests are built with the image, which
-carries them under ``selftests/``, and its ``/init`` is what runs them. so
-``make kselftest`` builds whatever is out of date, boots the image headless
-in qemu, answers the question ``/init`` asks with the tests to run, and
-reads the results back off the serial port. ``/init`` says when each test
-starts and how it ended, and powers the machine off after the last.
+there is nothing to install. the tests are built into an archive,
+``bin/ramdisk.tar``, which carries them under ``selftests/``, and its
+``/init`` is what runs them. so ``make kselftest`` builds whatever is out
+of date, has qemu start the kernel headless with that archive as its
+initramfs and no loader in between, answers the question ``/init`` asks
+with the tests to run, and reads the results back off the serial port.
+``/init`` says when each test starts and how it ended, and powers the
+machine off after the last.
 
 beyond the build it needs qemu and ``musl-gcc``: from the distribution,
 ``musl-tools`` on debian and ubuntu and ``musl-gcc`` on fedora, or from a
@@ -88,13 +90,13 @@ disk, mode 1777, as somewhere a guest may make files of its own.
 
 a test of what only root may do, reading a drive by the byte for one, is
 the exception, and the file says so rather than the test: the ones named
-in ``SELFTEST_ROOT`` in the GNUmakefile go on the medium mode 0700, which
+in ``SELFTEST_ROOT`` in the GNUmakefile go in the archive mode 0700, which
 the guest could not run at all, and ``/init`` runs a test nobody else may
 run as root. it says so before the test starts::
 
    init: selftests/fs/blockdev is root's, and runs as root
 
-the machine has a second drive: a copy of ``disk.img``, the disk ``make
+the machine has one drive: a copy of ``disk.img``, the disk ``make
 run`` boots, made fresh for each run and thrown away after it, so a test
 that writes leaves nothing for the next run to trip on, and a call about
 filesystems has real ones to answer about. before it asks anything,
@@ -121,17 +123,18 @@ running a subset of selftests
 without it every directory under ``tools/testing/selftests/`` is a target,
 so the directories there are the list of targets.
 
-the runner can also be called on its own, on an image this tree built,
-with the tests named one by one:
+the runner can also be called on its own, on a kernel and an archive
+this tree built, with the tests named one by one:
 
 .. code-block:: sh
 
-   python3 tools/testing/selftests/run_kselftest.py velvet.img sched/wait
-   python3 tools/testing/selftests/run_kselftest.py --timeout 60 velvet.img x86_64/fault
-   python3 tools/testing/selftests/run_kselftest.py --disk disk.img velvet.img fs/sync
+   run=tools/testing/selftests/run_kselftest.py
+   python3 $run bin/velvet bin/ramdisk.tar sched/wait
+   python3 $run --timeout 60 bin/velvet bin/ramdisk.tar x86_64/fault
+   python3 $run --disk disk.img bin/velvet bin/ramdisk.tar fs/sync
 
-without ``--disk`` the machine has the boot medium and nothing else, and
-the power off is the only result after the tests. with it, the disk is
+without ``--disk`` the machine has no drive at all, the archive is its
+root, and the power off is the only result after the tests. with it, the disk is
 checked by ``bin/tests/fsckext4``, or by the checker ``--fsck`` names.
 
 the machine has 2 cpus unless ``CPUS`` says otherwise:
@@ -140,7 +143,7 @@ the machine has 2 cpus unless ``CPUS`` says otherwise:
 running a test by hand
 ----------------------
 
-a selftest is an ordinary program on the medium. boot with ``make run``
+a selftest is an ordinary program in the archive. boot with ``make run``
 and answer ``/init`` with its name:
 
 .. code-block:: text
@@ -196,7 +199,7 @@ contributing new tests (details)
 - a test is one ``.c`` file in the directory of the subsystem it tests,
   ``tools/testing/selftests/<subsystem>/<test>.c``. nothing lists it: the
   build finds every ``.c`` there, compiles it to
-  ``bin/selftests/<subsystem>/<test>``, and packs it on the medium as
+  ``bin/selftests/<subsystem>/<test>``, and packs it into the archive as
   ``selftests/<subsystem>/<test>``. a new directory is a new target.
   ``init.c``, above the directories, is not a test but the ``/init`` that
   runs them, built the same way. ``dynamic.c`` is not one either: it is

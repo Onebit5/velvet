@@ -1017,8 +1017,9 @@ arch-check:
 	 done
 	@echo "  arch-check  ok: $(ARCH) compiles. whether it is correct still needs a machine"
 
-# the selftests, run where a program is run: the image booted headless
-# with a fresh copy of the disk `make run` boots, its /init told which to
+# the selftests, run where a program is run: the kernel started headless
+# by qemu, with the archive as its initramfs and a fresh copy of the disk
+# `make run` boots as its one drive, the archive's /init told which to
 # run, each run as guest, and every result read back as TAP. then the
 # machine powering itself off, and that copy of the disk checked on the
 # build machine by fsckext4 and readext4.py. needs qemu.
@@ -1028,9 +1029,9 @@ arch-check:
 TARGETS ?= $(sort $(patsubst %/,%,$(dir $(SELFTESTS))))
 
 .PHONY: kselftest
-kselftest: $(BOOTIMG) $(DISK) $(T)/fsckext4
+kselftest: $(BINDIR)/$(KERNEL) $(RAMDISK) $(DISK) $(T)/fsckext4
 	@python3 $(SELFTEST_DIR)/run_kselftest.py --disk $(DISK) \
-		--fsck $(T)/fsckext4 $(BOOTIMG) \
+		--fsck $(T)/fsckext4 $(BINDIR)/$(KERNEL) $(RAMDISK) \
 		$(filter $(addsuffix /%,$(TARGETS)),$(SELFTESTS))
 
 clean:

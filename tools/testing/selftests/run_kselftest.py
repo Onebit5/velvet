@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""boot the image and run every selftest on it. each test prints TAP, and
-this prints one TAP stream of the results, with each test's own output
-under it as # lines.
+"""start the kernel and run every selftest on it. each test prints TAP,
+and this prints one TAP stream of the results, with each test's own
+output under it as # lines.
 
-the image's /init asks which tests to run, and is told once, with all of
-them on one line. it runs each as a program, as guest, the account with
-the least the kernel will do for it, in front of the console, and says
-on the serial port when each starts and how it ended. a promise the
-kernel keeps to a guest it keeps to everybody. after the last it powers
-the machine off.
+qemu starts the kernel itself, with no loader, and hands it the archive
+as its initramfs. the archive's /init asks which tests to run, and is
+told once, with all of them on one line. it runs each as a program, as
+guest, the account with the least the kernel will do for it, in front
+of the console, and says on the serial port when each starts and how it
+ended. a promise the kernel keeps to a guest it keeps to everybody.
+after the last it powers the machine off.
 
 a test that never comes back is killed by /init after --timeout seconds
 and the rest still run. a test that takes the kernel down ends the run,
 because there is no kernel left to run the rest on. the whole serial log
-is kept in bin/<image>-kselftest.log either way.
+is kept in bin/<kernel>-kselftest.log either way.
 
-a --disk is a second drive. the machine gets a copy of it, made fresh
+a --disk is the machine's one drive. it gets a copy of it, made fresh
 for each run, so what a test writes is gone afterwards and every run
 starts from the same disk.
 
@@ -28,10 +29,10 @@ driver. a mount, a journal or an unmount that left anything behind
 shows there and nowhere else.
 
   usage: run_kselftest.py [--timeout SECONDS] [--disk DISK] [--fsck FSCK]
-                          IMAGE TEST...
+                          KERNEL ARCHIVE TEST...
 
 a TEST is its path under tools/testing/selftests without the .c, which
-is also where it is on the medium, under selftests/.
+is also where it is in the archive, under selftests/.
 """
 
 import os
@@ -72,16 +73,15 @@ PANIC_LINES = re.compile(r"cpu exception|page fault at|double fault|"
 class Machine:
     """qemu with the serial port on a pipe, and what it has said so far."""
 
-    def __init__(self, image, log, disk=None):
+    def __init__(self, kernel, archive, log, disk=None):
         cmd = ["qemu-system-x86_64", "-M", "q35", "-m", "1G",
-               "-smp", os.environ.get("CPUS", "2"), "-boot", "order=c",
-               "-drive", "id=boot,file=%s,format=raw,if=none" % image,
-               "-device", "ide-hd,drive=boot,bus=ide.0,bootindex=0",
+               "-smp", os.environ.get("CPUS", "2"),
+               "-kernel", kernel, "-initrd", archive,
                "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
                "-display", "none", "-serial", "stdio", "-no-reboot"]
         if disk:
             cmd += ["-drive", "id=data,file=%s,format=raw,if=none" % disk,
-                    "-device", "ide-hd,drive=data,bus=ide.1"]
+                    "-device", "ide-hd,drive=data,bus=ide.0"]
         self.out = bytearray()
         self.lock = threading.Lock()
         self.log = open(log, "wb")
@@ -255,28 +255,28 @@ def main(argv):
         else:
             checker = args[1]
         args = args[2:]
-    if len(args) < 1:
+    if len(args) < 2:
         sys.exit("usage: run_kselftest.py [--timeout SECONDS] [--disk DISK] "
-                 "[--fsck FSCK] IMAGE TEST...")
-    image, tests = args[0], args[1:]
+                 "[--fsck FSCK] KERNEL ARCHIVE TEST...")
+    kernel, archive, tests = args[0], args[1], args[2:]
     if disk and not os.access(checker, os.X_OK):
         sys.exit("no checker at %s for the disk afterwards: make %s, or "
                  "name one with --fsck" % (checker, checker))
 
     os.makedirs("bin", exist_ok=True)
-    log = "bin/%s-kselftest.log" % os.path.splitext(os.path.basename(image))[0]
+    log = "bin/%s-kselftest.log" % os.path.basename(kernel)
     scratch = tempfile.mkdtemp(prefix="velvet-kselftest-")
     copy = None
     if disk:
         copy = os.path.join(scratch, "disk.img")
         shutil.copyfile(disk, copy)
     try:
-        return run(image, tests, timeout, log, copy, checker)
+        return run(kernel, archive, tests, timeout, log, copy, checker)
     finally:
         shutil.rmtree(scratch)
 
 
-def run(image, tests, timeout, log, disk, checker):
+def run(kernel, archive, tests, timeout, log, disk, checker):
     parts = filesystems(disk) if disk else []
     print("TAP version 13")
     print("1..%d" % (len(tests) + 1 + len(parts) if tests else 0))
@@ -285,7 +285,7 @@ def run(image, tests, timeout, log, disk, checker):
         print("# Totals: pass:0 fail:0")
         return 0
 
-    m = Machine(image, log, disk)
+    m = Machine(kernel, archive, log, disk)
     at = m.expect(QUESTION, 0, 120)
     gone = None
     if isinstance(at, int):
@@ -309,7 +309,8 @@ def run(image, tests, timeout, log, disk, checker):
                                     rb" starts\r?\n"), at, 30)
         if not isinstance(start, int):
             missing = NOT_THERE.search(m.since(at))
-            gone = ("the image has no selftests/%s" % missing.group(1).decode()
+            gone = ("the archive has no selftests/%s"
+                    % missing.group(1).decode()
                     if missing else "/init never started %s" % test)
             print("not ok %d %s # not run: %s" % (n, name, gone))
             failed += 1
