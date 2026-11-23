@@ -5,29 +5,40 @@
  * the permissions it deserves: text executable but not writable, rodata
  * neither, data writable but never executable. every section boundary is
  * page aligned because permissions come at page granularity.
+ *
+ * the kernel runs at KERNEL_VIRT and is loaded at KERNEL_PHYS, which is
+ * what each segment's physical address says: a hypervisor starting it
+ * loads it there, and a loader moves it to wherever it puts kernels by
+ * the same amount for every segment. arch/x86_64/pvh.asm has both
+ * numbers too, for the code that runs before paging, and they agree.
  */
 
 OUTPUT_FORMAT(elf64-x86-64)
 ENTRY(kmain)
+
+KERNEL_VIRT = 0xffffffff80000000;
+KERNEL_PHYS = 0x02000000;
 
 PHDRS
 {
     text            PT_LOAD;
     rodata          PT_LOAD;
     data            PT_LOAD;
+    note            PT_NOTE;
 }
 
 SECTIONS
 {
     /* higher half, top 2GiB. this is what -mcmodel=kernel expects */
-    . = 0xffffffff80000000;
+    . = KERNEL_VIRT;
 
     __kernel_start = .;
 
     . = ALIGN(CONSTANT(MAXPAGESIZE));
     __text_start = .;
 
-    .text : {
+    /* every section after this one keeps its distance from its load address */
+    .text : AT(ADDR(.text) - KERNEL_VIRT + KERNEL_PHYS) {
         *(.text .text.*)
     } :text
 
@@ -38,6 +49,14 @@ SECTIONS
     .rodata : {
         *(.rodata .rodata.*)
     } :rodata
+
+    /*
+     * where a hypervisor finds the entry point it starts the kernel at.
+     * see pvh.asm
+     */
+    .pvh.note : ALIGN(4) {
+        KEEP(*(.pvh.note))
+    } :rodata :note
 
     /*
      * the instructions allowed to fault on a program's memory, each with

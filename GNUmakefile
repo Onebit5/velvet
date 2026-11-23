@@ -528,7 +528,7 @@ TEST_BINS := $(T)/kprintf $(T)/mm $(T)/buddy $(T)/slab \
              $(T)/addrspace $(T)/process \
              $(T)/tty $(T)/acpi $(T)/pci \
              $(T)/keyboard $(T)/serial \
-             $(T)/fat32 $(T)/vfs $(T)/boot \
+             $(T)/fat32 $(T)/vfs $(T)/boot $(T)/pvh \
              $(T)/locks $(T)/path \
              $(T)/pipe $(T)/bcache $(T)/ramfs \
              $(T)/ext4 $(T)/part $(T)/console \
@@ -577,6 +577,8 @@ $(T)/process:  tests/test_process.c  sched/spinlock.c \
 $(T)/pci:      tests/test_pci.c      drivers/pci.c \
                lib/string.c
 $(T)/acpi:     tests/test_acpi.c     arch/x86_64/acpi.c \
+               lib/string.c
+$(T)/pvh:      tests/test_pvh.c      arch/x86_64/pvh.c arch/x86_64/acpi.c \
                lib/string.c
 $(T)/tty:      tests/test_tty.c      sched/spinlock.c \
                drivers/tty.c drivers/termios.c drivers/pty.c fs/pipe.c \

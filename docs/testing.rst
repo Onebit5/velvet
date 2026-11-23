@@ -89,11 +89,12 @@ the failing case. all of them:
    it and over the build machine's own, held against what that machine's
    kernel says of it.
 
-``tty``, ``boot``, ``hash``, ``chacha20``, ``random``
+``tty``, ``boot``, ``pvh``, ``hash``, ``chacha20``, ``random``
    the terminal discipline, the boot protocol held field by field against
-   philemon's own declaration of it, crc32, and the generator behind
-   /dev/random: its cipher held to the published test vector, and bytes
-   that differ and look like they could be anything.
+   philemon's own declaration of it, the handoff read out of a start info
+   like the one qemu gives a kernel it starts itself, crc32, and the
+   generator behind /dev/random: its cipher held to the published test
+   vector, and bytes that differ and look like they could be anything.
 
 the foreign-implementation checks
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

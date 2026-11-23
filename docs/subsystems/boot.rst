@@ -10,7 +10,8 @@ the protocol is the kernel's. a loader that does what this page says boots
 the kernel, whoever wrote it. philemon is the loader this tree's image is
 written with, and today he is the only one that speaks it; another loader
 that does not, a multiboot one or one that boots linux, does not start this
-kernel at all. there is no second entry point to fall back on.
+kernel at all. the one other way in has no loader in it: a hypervisor that
+starts the kernel itself, which `started by a hypervisor`_ describes.
 
 it is **revision 1**, and its magic is ``PHLMN0``, which is philemon's
 name for it from before the protocol was the kernel's. every image
@@ -122,6 +123,49 @@ under names of his own, and ``tests/test_boot.c`` holds the two
 declarations against each other field by field, because they describe the
 same bytes and neither can include the other. a release of him that
 disagrees with this header fails that suite before it boots anything.
+
+started by a hypervisor
+-----------------------
+
+a hypervisor can start the kernel with no loader at all, qemu's
+``-kernel`` among them, by the direct boot abi named for the xen pvh
+guests it was made for. the kernel's elf carries a note, owner ``Xen``,
+type 18, holding ``pvh_start``'s physical address, and each segment's
+physical address is where it is loaded, from 32 MiB up, as
+``arch/x86_64/linker.ld`` says. the hypervisor loads every segment there
+and jumps to the note's address in protected mode with paging off, ebx
+holding the physical address of a ``struct hvm_start_info``.
+
+``arch/x86_64/pvh.asm`` does what a loader would have done by the time
+the kernel runs, and nothing else. it builds the three windows philemon
+builds, 2 MiB pages over the first 4 GiB at 0 and again at ``BOOT_HHDM``,
+and 64 MiB of the kernel at ``0xffffffff80000000``, climbs into long mode
+on them with a stack of its own, and ``pvh_handoff()``, in ``pvh.c``,
+reads the start info into a handoff:
+
+- the memory map is the start info's, which is the firmware's e820,
+  sorted, with the kernel's image and the archive taken out of usable
+  memory as ``BOOT_MEM_KERNEL``, rounded out to the page, and usable
+  memory below a megabyte typed ``BOOT_MEM_LOADER``. the page the other
+  cores wake on is down there, and it is written before the boot is
+  over, which is when the loader's memory starts being handed out;
+- the archive is the first module, the one ``-initrd`` names;
+- the rsdp is the start info's, and when it leaves it 0, as qemu's does,
+  it is looked for where philemon looks for it: the first KiB of the
+  bios's extended data area, then the bios's 128 KiB below a megabyte;
+- there is no video mode, so ``fb`` is zeroes, and the console is the
+  serial line alone.
+
+a start info it cannot read gives no handoff, and the kernel stops as it
+does for a handoff without the boot magic: one without its own magic,
+one of version 0, which has no memory map, and one with more memory than
+the handoff's map holds once it is cut, rather than a map cut short.
+``tests/test_pvh.c`` holds the reading to all of that. the start info's
+command line is not read, since the kernel has none yet.
+
+the tables and the stack are in the kernel's own bss, so nothing hands
+them out and nothing needs to give them back, and the kernel replaces
+the tables with its own, as it does a loader's.
 
 the boot interface
 ------------------
