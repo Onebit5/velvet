@@ -119,10 +119,12 @@ of him this tree's image is written with, ``tools/philemon.py`` clones its
 tag into ``obj/philemon/``, and his ``tools/mkboot.py`` writes the image:
 his first sector, the rest of him, the table at block 32, then the kernel
 and the ramdisk. he declares the protocol in his ``include/philemon.h``
-under names of his own, and ``tests/test_boot.c`` holds the two
-declarations against each other field by field, because they describe the
-same bytes and neither can include the other. a release of him that
-disagrees with this header fails that suite before it boots anything.
+under names of his own, since neither header can include the other.
+``tests/test_boot.c`` holds this one to the offset and the size revision 1
+gives every field, which are the numbers a loader's declaration has to
+come to as well, so a change here that moved a field fails there rather
+than in every loader written for it. holding a loader's own declaration
+to the same numbers is the loader's to do, in its own tree.
 
 started by a hypervisor
 -----------------------

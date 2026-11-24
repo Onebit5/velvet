@@ -90,9 +90,9 @@ the failing case. all of them:
    kernel says of it.
 
 ``tty``, ``boot``, ``pvh``, ``hash``, ``chacha20``, ``random``
-   the terminal discipline, the boot protocol held field by field against
-   philemon's own declaration of it, the handoff read out of a start info
-   like the one qemu gives a kernel it starts itself, crc32, and the
+   the terminal discipline, the boot protocol held field by field to the
+   bytes revision 1 says a loader writes, the handoff read out of a start
+   info like the one qemu gives a kernel it starts itself, crc32, and the
    generator behind /dev/random: its cipher held to the published test
    vector, and bytes that differ and look like they could be anything.
 

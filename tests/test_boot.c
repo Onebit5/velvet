@@ -2,8 +2,7 @@
 /*
  * tests/test_boot.c
  * Jose A. Perez de Azpillaga <azpijr@gmail.com>, 2026
- * the boot protocol as the kernel declares it, held against the loader's
- * own declaration of the same bytes.
+ * the boot protocol, revision 1, held to the bytes a loader writes.
  */
 
 #include <stdio.h>
@@ -11,7 +10,6 @@
 #include <stdint.h>
 
 #include <velvet/boot.h>
-#include <philemon.h>
 
 static int s_i_failures;
 
@@ -22,84 +20,84 @@ static int s_i_failures;
         }                                                               \
     } while (0)
 
-/* one field, at the same place and of the same size in both */
-#define SAME_FIELD(ours, theirs, field)                                 \
-    CHECK(offsetof(struct ours, field) == offsetof(struct theirs, field) \
-          && sizeof(((struct ours *)0)->field)                          \
-             == sizeof(((struct theirs *)0)->field),                    \
-          #ours "." #field " is where the loader puts it")
+/*
+ * one field, at the offset and of the size revision 1 gives it. a loader
+ * writes these bytes from a declaration of its own, so the numbers are
+ * the protocol, and a header that moved a field is a kernel that reads
+ * every loader written for it wrong
+ */
+#define FIELD(type, field, at, size)                                    \
+    CHECK(offsetof(struct type, field) == (at)                          \
+          && sizeof(((struct type *)0)->field) == (size),               \
+          #type "." #field " is at " #at ", " #size " bytes")
 
-#define SAME_SIZE(ours, theirs)                                         \
-    CHECK(sizeof(struct ours) == sizeof(struct theirs),                 \
-          #ours " is as long as the loader's")
+#define SIZE(type, size)                                                \
+    CHECK(sizeof(struct type) == (size), #type " is " #size " bytes")
 
 static void test_constants(void)
 {
-    CHECK(BOOT_MAGIC == PHILEMON_MAGIC, "the magic is the loader's");
-    CHECK(BOOT_REVISION == PHILEMON_REVISION, "and so is the revision");
-    CHECK(BOOT_HHDM == PHILEMON_HHDM, "the direct map is where it maps it");
-    CHECK(BOOT_TABLE_LBA == PH_TABLE_LBA, "the table is where it writes it");
+    CHECK(BOOT_MAGIC == 0x50484c4d4e30ull, "the magic is PHLMN0");
+    CHECK(BOOT_REVISION == 1, "the revision is 1");
+    CHECK(BOOT_HHDM == 0xffff800000000000ull,
+          "the direct map starts at 0xffff800000000000");
+    CHECK(BOOT_TABLE_LBA == 32, "the table is at block 32");
 
-    /* two enums, so compared as the numbers they go over as */
-    CHECK((int)BOOT_MEM_USABLE == (int)PH_MEM_USABLE
-          && (int)BOOT_MEM_RESERVED == (int)PH_MEM_RESERVED
-          && (int)BOOT_MEM_ACPI_RECLAIMABLE == (int)PH_MEM_ACPI_RECLAIMABLE
-          && (int)BOOT_MEM_ACPI_NVS == (int)PH_MEM_ACPI_NVS
-          && (int)BOOT_MEM_BAD == (int)PH_MEM_BAD
-          && (int)BOOT_MEM_LOADER == (int)PH_MEM_LOADER
-          && (int)BOOT_MEM_KERNEL == (int)PH_MEM_KERNEL,
-          "every kind of memory has the number the loader gives it");
+    CHECK(BOOT_MEM_USABLE == 0 && BOOT_MEM_RESERVED == 1
+          && BOOT_MEM_ACPI_RECLAIMABLE == 2 && BOOT_MEM_ACPI_NVS == 3
+          && BOOT_MEM_BAD == 4 && BOOT_MEM_LOADER == 5
+          && BOOT_MEM_KERNEL == 6,
+          "every kind of memory has its number");
 }
 
 static void test_handoff(void)
 {
-    SAME_FIELD(boot_handoff, ph_handoff, magic);
-    SAME_FIELD(boot_handoff, ph_handoff, revision);
-    SAME_FIELD(boot_handoff, ph_handoff, hhdm);
-    SAME_FIELD(boot_handoff, ph_handoff, kernel_phys);
-    SAME_FIELD(boot_handoff, ph_handoff, kernel_virt);
-    SAME_FIELD(boot_handoff, ph_handoff, memmap);
-    SAME_FIELD(boot_handoff, ph_handoff, memmap_count);
-    SAME_FIELD(boot_handoff, ph_handoff, ramdisk);
-    SAME_FIELD(boot_handoff, ph_handoff, ramdisk_size);
-    SAME_FIELD(boot_handoff, ph_handoff, rsdp);
-    SAME_FIELD(boot_handoff, ph_handoff, fb);
-    SAME_SIZE(boot_handoff, ph_handoff);
+    FIELD(boot_handoff, magic, 0, 8);
+    FIELD(boot_handoff, revision, 8, 8);
+    FIELD(boot_handoff, hhdm, 16, 8);
+    FIELD(boot_handoff, kernel_phys, 24, 8);
+    FIELD(boot_handoff, kernel_virt, 32, 8);
+    FIELD(boot_handoff, memmap, 40, 8);
+    FIELD(boot_handoff, memmap_count, 48, 8);
+    FIELD(boot_handoff, ramdisk, 56, 8);
+    FIELD(boot_handoff, ramdisk_size, 64, 8);
+    FIELD(boot_handoff, rsdp, 72, 8);
+    FIELD(boot_handoff, fb, 80, 56);
+    SIZE(boot_handoff, 136);
 
-    SAME_FIELD(boot_framebuffer, ph_framebuffer, address);
-    SAME_FIELD(boot_framebuffer, ph_framebuffer, pitch);
-    SAME_FIELD(boot_framebuffer, ph_framebuffer, width);
-    SAME_FIELD(boot_framebuffer, ph_framebuffer, height);
-    SAME_FIELD(boot_framebuffer, ph_framebuffer, bpp);
-    SAME_FIELD(boot_framebuffer, ph_framebuffer, red_shift);
-    SAME_FIELD(boot_framebuffer, ph_framebuffer, red_size);
-    SAME_FIELD(boot_framebuffer, ph_framebuffer, green_shift);
-    SAME_FIELD(boot_framebuffer, ph_framebuffer, green_size);
-    SAME_FIELD(boot_framebuffer, ph_framebuffer, blue_shift);
-    SAME_FIELD(boot_framebuffer, ph_framebuffer, blue_size);
-    SAME_SIZE(boot_framebuffer, ph_framebuffer);
+    FIELD(boot_framebuffer, address, 0, 8);
+    FIELD(boot_framebuffer, pitch, 8, 8);
+    FIELD(boot_framebuffer, width, 16, 4);
+    FIELD(boot_framebuffer, height, 20, 4);
+    FIELD(boot_framebuffer, bpp, 24, 4);
+    FIELD(boot_framebuffer, red_shift, 28, 4);
+    FIELD(boot_framebuffer, red_size, 32, 4);
+    FIELD(boot_framebuffer, green_shift, 36, 4);
+    FIELD(boot_framebuffer, green_size, 40, 4);
+    FIELD(boot_framebuffer, blue_shift, 44, 4);
+    FIELD(boot_framebuffer, blue_size, 48, 4);
+    SIZE(boot_framebuffer, 56);
 
-    SAME_FIELD(boot_memmap_entry, ph_memmap_entry, base);
-    SAME_FIELD(boot_memmap_entry, ph_memmap_entry, length);
-    SAME_FIELD(boot_memmap_entry, ph_memmap_entry, type);
-    SAME_SIZE(boot_memmap_entry, ph_memmap_entry);
+    FIELD(boot_memmap_entry, base, 0, 8);
+    FIELD(boot_memmap_entry, length, 8, 8);
+    FIELD(boot_memmap_entry, type, 16, 8);
+    SIZE(boot_memmap_entry, 24);
 }
 
 static void test_table(void)
 {
-    SAME_FIELD(boot_table, ph_table, magic);
-    SAME_FIELD(boot_table, ph_table, handoff_lba);
-    SAME_FIELD(boot_table, ph_table, handoff_sectors);
-    SAME_FIELD(boot_table, ph_table, kernel_lba);
-    SAME_FIELD(boot_table, ph_table, kernel_sectors);
-    SAME_FIELD(boot_table, ph_table, kernel_size);
-    SAME_FIELD(boot_table, ph_table, ramdisk_lba);
-    SAME_FIELD(boot_table, ph_table, ramdisk_sectors);
-    SAME_FIELD(boot_table, ph_table, ramdisk_size);
-    SAME_FIELD(boot_table, ph_table, source_lba);
-    SAME_FIELD(boot_table, ph_table, source_sectors);
-    SAME_FIELD(boot_table, ph_table, source_size);
-    SAME_SIZE(boot_table, ph_table);
+    FIELD(boot_table, magic, 0, 8);
+    FIELD(boot_table, handoff_lba, 8, 8);
+    FIELD(boot_table, handoff_sectors, 16, 8);
+    FIELD(boot_table, kernel_lba, 24, 8);
+    FIELD(boot_table, kernel_sectors, 32, 8);
+    FIELD(boot_table, kernel_size, 40, 8);
+    FIELD(boot_table, ramdisk_lba, 48, 8);
+    FIELD(boot_table, ramdisk_sectors, 56, 8);
+    FIELD(boot_table, ramdisk_size, 64, 8);
+    FIELD(boot_table, source_lba, 72, 8);
+    FIELD(boot_table, source_sectors, 80, 8);
+    FIELD(boot_table, source_size, 88, 8);
+    SIZE(boot_table, 96);
 }
 
 int main(void)

@@ -738,12 +738,9 @@ $(T)/pressure: tests/test_pressure.c mm/pressure.c
 $(T)/vfs:      tests/test_vfs.c      fs/vfs.c fs/file.c fs/dev.c \
                fs/ramdisk.c fs/ramfs.c fs/path.c sched/spinlock.c mm/shared.c \
                lib/string.c
-# the protocol as the kernel declares it against the loader's own header,
-# field by field, since the two describe the same bytes and neither can
-# include the other's. his header is his release's, so the suite is
-# built after he is fetched
-$(T)/boot:     tests/test_boot.c     include/velvet/boot.h $(LOADER)
-$(T)/boot:     HOSTFLAGS += -I$(PHILEMON_SRC)/include
+# the protocol as the kernel declares it, held field by field to the
+# offsets revision 1 gives it, which are the bytes a loader writes
+$(T)/boot:     tests/test_boot.c     include/velvet/boot.h
 $(T)/gdt:      tests/test_gdt.c      arch/x86_64/gdt.c
 $(T)/gdt:      SRCS = tests/test_gdt.c
 $(T)/keyboard: tests/test_keyboard.c drivers/keyboard.c \
