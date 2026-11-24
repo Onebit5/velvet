@@ -921,12 +921,18 @@ arch-check:
 # machine powering itself off, and that copy of the disk checked on the
 # build machine by fsckext4 and readext4.py. needs qemu.
 #
-#   make kselftest                  every test
+# the host suites and every checker are a target too, host, and the
+# first: a tree they fail on is not worth starting a machine for, and
+# one target of the selftests is not worth half a minute of them
+#
+#   make kselftest                  the host suites, then every test
 #   make kselftest TARGETS=sched    the tests of one subsystem
-TARGETS ?= $(sort $(patsubst %/,%,$(dir $(SELFTESTS))))
+#   make kselftest TARGETS=host     the host suites and nothing else
+TARGETS ?= host $(sort $(patsubst %/,%,$(dir $(SELFTESTS))))
 
 .PHONY: kselftest
-kselftest: $(BINDIR)/$(KERNEL) $(RAMDISK) $(DISK) $(T)/fsckext4
+kselftest: $(if $(filter host,$(TARGETS)),test) \
+           $(BINDIR)/$(KERNEL) $(RAMDISK) $(DISK) $(T)/fsckext4
 	@python3 $(SELFTEST_DIR)/run_kselftest.py --disk $(DISK) \
 		--fsck $(T)/fsckext4 $(BINDIR)/$(KERNEL) $(RAMDISK) \
 		$(filter $(addsuffix /%,$(TARGETS)),$(SELFTESTS))

@@ -121,7 +121,12 @@ running a subset of selftests
    make kselftest TARGETS="sched x86_64"
 
 without it every directory under ``tools/testing/selftests/`` is a target,
-so the directories there are the list of targets.
+so the directories there are the list of targets, and so is one more,
+``host``, first of all: the host suites and every checker `testing
+<../testing.rst>`_ lists, which need no machine and take about half a
+minute. a tree they fail on starts no machine. ``TARGETS=host`` runs
+them and nothing else, and a target of the selftests named on its own
+leaves them out.
 
 the runner can also be called on its own, on a kernel and an archive
 this tree built, with the tests named one by one:
