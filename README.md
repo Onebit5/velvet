@@ -18,15 +18,17 @@ modules, no driver api. what is left, somebody else's programs running unmodifie
 the rest of the 0.4.x series of [ROADMAP.md](ROADMAP.md), and the non-goals are at the
 top of it.
 
-it is a kernel and nothing more: what runs in ring 0. the loader that runs before it is
-[philemon](https://github.com/Onebit5/philemon), a project of his own, and the programs, a
-libc and a toolchain belong to whatever system is built on a release of it.
+it is a kernel and nothing more: what runs in ring 0, and the one thing this tree builds.
+what starts it is a loader that speaks its boot protocol, such as
+[philemon](https://github.com/Onebit5/philemon), a project of his own, or a hypervisor that
+starts it itself, and the programs, a libc and a toolchain belong to whatever system is
+built on a release of it.
 
 what is in here: the boot protocol, which says what a loader leaves the kernel; physical
 and virtual memory, with demand paging and copy on write, and memory shared between
 processes, a file's carried back to it; threads, processes, signals and an init; programs
 built to be loaded anywhere, the loaders they name, and scripts; smp with a scheduler on
-every core; a root in memory made of the archive the loader hands over, and mounts on it,
+every core; a root in memory made of the archive the kernel is started with, and mounts on it,
 moved and pivoted; fat32, and ext4 with extents and a journal; ahci, with the drives and
 their partitions as block devices, e1000, ps/2, the console and the serial line; terminals
 on the consoles and ptys, with sessions and job control, and fifos; and a tcp/ip stack,
@@ -69,20 +71,16 @@ then:
 
 ```
 make lint            # the style guide, checked (whole tree, or FILES=fs/ext4.c)
-make                 # the bootable disk image, velvet.img, with philemon fetched to write it
-make run             # boot it in qemu (CPUS=4, MEM=2G)
+make                 # the kernel, bin/velvet, and nothing else
 make test            # the host test suites and the checkers (no qemu needed)
 make kselftest       # run the selftests in ring 3, as guest or as root (TARGETS=sched for one)
 make kernelrelease   # print the version
 ```
 
-`make run` gives you a qemu window *and* a serial console in your terminal, and since com1 is wired into the input queue, you can type at either one. the kernel cannot tell the difference.
-
-the image this tree builds carries no programs but its selftests, a checker, and an `/init`
-that mounts the disk, moves into it and runs them, so what you get is a question: which
-selftests to run. name some, or `all`, and it runs them, as guest unless only root may, and
-powers off; `none` powers off at once. a machine with programs on it is a system built on
-this kernel.
+the selftests run on the kernel qemu starts itself, with an archive that carries no
+programs but them, a checker, and an `/init` that mounts the disk, moves into it, asks
+which selftests to run and runs them, as guest unless only root may, and powers off. a
+machine with programs on it is a system built on this kernel.
 
 another tree builds the kernel with `make -C path/to/velvet BINDIR=... OBJROOT=...
 kernel tools`; [docs/building.rst](docs/building.rst) says what each of those is

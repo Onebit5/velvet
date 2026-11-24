@@ -7,8 +7,8 @@ runs, where it has put things, and the one struct it leaves behind.
 has to do to satisfy it.
 
 the protocol is the kernel's. a loader that does what this page says boots
-the kernel, whoever wrote it. philemon is the loader this tree's image is
-written with, and today he is the only one that speaks it; another loader
+the kernel, whoever wrote it. philemon is a loader that does, a project
+of his own, and today the only one that speaks it; another loader
 that does not, a multiboot one or one that boots linux, does not start this
 kernel at all. the one other way in has no loader in it: a hypervisor that
 starts the kernel itself, which `started by a hypervisor`_ describes.
@@ -111,15 +111,15 @@ kernel and the ramdisk, and a source archive for whatever runs later, three
 fields of zeroes when there is none. the table only ever grows at the end,
 so an older reader stops at the fields it knows.
 
-the loader this tree builds with
---------------------------------
+the loaders
+-----------
 
-philemon is a project of his own. ``philemon-release.mk`` names the release
-of him this tree's image is written with, ``tools/philemon.py`` clones its
-tag into ``obj/philemon/``, and his ``tools/mkboot.py`` writes the image:
-his first sector, the rest of him, the table at block 32, then the kernel
-and the ramdisk. he declares the protocol in his ``include/philemon.h``
-under names of his own, since neither header can include the other.
+this tree builds no loader and writes no image for one: the kernel is
+what it makes, and a system built on it chooses what starts it. philemon
+writes his own images, with his ``tools/mkboot.py``: his first sector,
+the rest of him, the table at block 32, then the kernel and the
+ramdisk. he declares the protocol in his ``include/philemon.h`` under
+names of his own, since neither header can include the other.
 ``tests/test_boot.c`` holds this one to the offset and the size revision 1
 gives every field, which are the numbers a loader's declaration has to
 come to as well, so a change here that moved a field fails there rather

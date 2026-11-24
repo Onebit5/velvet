@@ -96,8 +96,8 @@ run as root. it says so before the test starts::
 
    init: selftests/fs/blockdev is root's, and runs as root
 
-the machine has one drive: a copy of ``disk.img``, the disk ``make
-run`` boots, made fresh for each run and thrown away after it, so a test
+the machine has one drive: a copy of ``bin/disk.img``, the selftests'
+disk, made fresh for each run and thrown away after it, so a test
 that writes leaves nothing for the next run to trip on, and a call about
 filesystems has real ones to answer about. before it asks anything,
 ``/init`` does what a system's does: it mounts ``/proc``, mounts the
@@ -131,7 +131,7 @@ this tree built, with the tests named one by one:
    run=tools/testing/selftests/run_kselftest.py
    python3 $run bin/velvet bin/ramdisk.tar sched/wait
    python3 $run --timeout 60 bin/velvet bin/ramdisk.tar x86_64/fault
-   python3 $run --disk disk.img bin/velvet bin/ramdisk.tar fs/sync
+   python3 $run --disk bin/disk.img bin/velvet bin/ramdisk.tar fs/sync
 
 without ``--disk`` the machine has no drive at all, the archive is its
 root, and the power off is the only result after the tests. with it, the disk is
@@ -143,8 +143,19 @@ the machine has 2 cpus unless ``CPUS`` says otherwise:
 running a test by hand
 ----------------------
 
-a selftest is an ordinary program in the archive. boot with ``make run``
-and answer ``/init`` with its name:
+a selftest is an ordinary program in the archive. start the kernel the
+way the runner does, with the serial line on the terminal and a copy of
+the disk, so the one every run starts from stays as it was built, and
+answer ``/init`` with the test's name:
+
+.. code-block:: sh
+
+   make bin/velvet bin/ramdisk.tar bin/disk.img
+   cp bin/disk.img /tmp/velvet-disk.img
+   qemu-system-x86_64 -M q35 -m 1G -smp 2 -display none -serial stdio \
+       -kernel bin/velvet -initrd bin/ramdisk.tar -nic user,model=e1000 \
+       -drive id=d,file=/tmp/velvet-disk.img,format=raw,if=none \
+       -device ide-hd,drive=d,bus=ide.0
 
 .. code-block:: text
 

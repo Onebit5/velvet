@@ -17,8 +17,8 @@ what belongs here
 
 everything that runs in ring 0: the subsystems, the boot protocol, the
 syscall layer, the host suites for any of those, and the tools that build
-and check them. the loader that runs before it is philemon, a project of
-his own, and a change to him goes there. programs, a libc, a toolchain
+and check them. a loader that starts it, philemon for one, is a project
+of its own, and a change to it goes there. programs, a libc, a toolchain
 and what a system puts on its medium are not here. they belong to the
 system built on this kernel, and a change to them goes there.
 
@@ -67,7 +67,7 @@ sees it:
 
 .. code-block:: sh
 
-   make            # the boot image, velvet.img
+   make            # the kernel, bin/velvet
    make test       # the host suites; no qemu, about a second
    make kselftest  # the selftests in ring 3, then the way down and the disk
 
@@ -311,7 +311,7 @@ the second job, ``build-and-test``, installs the toolchain and then, in order:
    and it catches most of what the rest would.
 
 ``make``
-   the kernel and the boot image, with the machine's gcc, nasm and ld.
+   the kernel, with the machine's gcc, nasm and ld.
 
 ``make kselftest``
    have qemu start the kernel headless, with the selftests' archive as

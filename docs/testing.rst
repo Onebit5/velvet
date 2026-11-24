@@ -200,11 +200,12 @@ fails, which is: the pull request does not merge.
 the smoke test
 --------------
 
-`contributing`_ covers the pre-push sequence. for a hand check of a running
-machine, ``make run`` gives you the image's ``/init`` on com1 and on the
-qemu window. the version-specific things worth poking after each change
-are listed by version in `CHANGELOG.md <../CHANGELOG.md>`_. each entry is a machine that booted,
-and its sentence is what to try.
+`contributing`_ covers the pre-push sequence. for a hand check of a
+running machine, `running a test by hand
+<dev-tools/kselftest.rst#running-a-test-by-hand>`_ gives you ``/init`` on
+com1. the version-specific things worth poking after each change are
+listed by version in `CHANGELOG.md <../CHANGELOG.md>`_. each entry is a
+machine that booted, and its sentence is what to try.
 
 .. _contributing: contributing.rst
 

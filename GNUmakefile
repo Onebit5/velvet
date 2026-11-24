@@ -3,19 +3,22 @@ PATCHLEVEL = 4
 SUBLEVEL = 10
 KERNELRELEASE = $(VERSION).$(PATCHLEVEL).$(SUBLEVEL)
 
-# velvet build. needs gcc, nasm, make and python3. `make run` and
-# `make kselftest` additionally need qemu.
+# velvet build. needs gcc, nasm, make and python3. `make kselftest`
+# additionally needs qemu and musl-gcc.
 #
 # targets:
-#   make            -> the bootable image, velvet.img
-#   make kernel     -> just the kernel elf, bin/velvet
-#   make philemon   -> fetch and build the loader, into bin/boot/
+#   make            -> the kernel, bin/velvet, and nothing else
+#   make kernel     -> the same
 #   make tools      -> the C build tools, bin/tests/
-#   make run        -> boot it in qemu (CPUS=4, MEM=2G, QEMU_EXTRA=...)
 #   make test       -> the host suites and every checker
-#   make kselftest  -> the selftests, in ring 3 on the booted image
+#   make kselftest  -> the selftests, in ring 3 on the kernel qemu starts
 #   make kernelrelease -> print the version
 #   make clean
+#
+# what starts the kernel, and what it runs, is a system's to put around
+# it. the kernel is the elf, and what hands it the machine is a loader
+# that speaks its boot protocol or a hypervisor that starts it itself,
+# both in docs/subsystems/boot.rst.
 #
 # building from somewhere else. a tree that ships this kernel builds it
 # out of its own tree, and says where things go rather than letting them
@@ -27,41 +30,20 @@ KERNELRELEASE = $(VERSION).$(PATCHLEVEL).$(SUBLEVEL)
 
 KERNEL := velvet
 
-# the bootable image, and the default target. defined up here with the
-# other names because a prerequisite is expanded where it is written,
-# further down, `all: $(BOOTIMG)` quietly meant `all:` with nothing to do
-BOOTIMG := velvet.img
-
-# and the disk `make run` attaches, for the same reason: `run` names it as
-# a prerequisite long before the rule that builds it, and defined down
-# there it was empty up here, so a fresh checkout's `make run` handed
-# qemu a drive nobody had made
-DISK := disk.img
-
 BINDIR  ?= bin
 OBJROOT ?= obj
 
-# the loader, and the release of him the image is written with. see the
-# rule that fetches him, further down
-include philemon-release.mk
-
-PHILEMON_RELEASE := $(OBJROOT)/philemon
-PHILEMON_SRC ?= $(PHILEMON_RELEASE)
-LOADER := $(BINDIR)/boot/philemon.bin $(BINDIR)/boot/philemon64.bin
+# the disk the selftests run on. defined up here with the other names
+# because a prerequisite is expanded where it is written, and kselftest
+# names it long before the rule that builds it: defined down there, it
+# would be empty up here, and the selftests would run with no disk
+DISK := $(BINDIR)/disk.img
 
 # the host suites and the C tools. the suites and the python checkers find
 # their images under bin/tests/, so `make test` is run with BINDIR left
 # alone; another BINDIR is for building the kernel and its tools, not for
 # testing them
 T := $(BINDIR)/tests
-
-# knobs for `make run`. they have to be make variables rather than extra
-# words on the command line, because `make run -smp 4` hands -s -m -p to
-# *make*, and -p means "print the entire database", which is a
-# surprising amount of ukrainian
-CPUS ?= 4
-MEM  ?= 2G
-QEMU_EXTRA ?=
 
 NASM := nasm
 
@@ -153,20 +135,17 @@ OBJ  := $(patsubst %.c,$(OBJDIR)/%.c.o,$(CSRC)) \
         $(patsubst %.S,$(OBJDIR)/%.S.o,$(SSRC)) \
         $(if $(filter x86_64,$(ARCH)),$(OBJDIR)/arch/x86_64/trampoline.c.o,)
 
-.PHONY: all kernel philemon tools run bootimg kernelrelease clean distclean
+.PHONY: all kernel tools kernelrelease clean distclean
 
-# the pc boots from an image philemon wrote, and the kernel on its own
-# is not something a pc can be handed
-all: $(BOOTIMG)
+# the kernel, which is all this tree makes. the archive and the disk the
+# selftests run on are made when they are
+all: kernel
 
 # the `@:` is there so that asking for something already built is quiet.
 # a build that includes this one asks every time, and three lines of
 # "nothing to be done" on every one of its builds would be three lines
 # nobody reads, sitting where a real message would go
 kernel: $(BINDIR)/$(KERNEL)
-	@:
-
-philemon: $(LOADER)
 	@:
 
 kernelrelease:
@@ -397,92 +376,20 @@ $(RAMDISK): $(SELFTEST_INIT) $(MACHINE_FSCK) $(SELFTEST_BINS) \
 		--mtime=@0 -cf $@ \
 		-C $(abspath $(BINDIR)) --no-recursion $(SELFTEST_TAR)
 
-#
-# the loader is not this tree's. philemon is a project of his own, and
-# the image the tests boot is written with a release of him:
-# philemon-release.mk names it by version, tools/philemon.py clones its
-# tag into obj/philemon/, and his own makefile builds him into
-# bin/boot/. the image's format is his too, so his tools/mkboot.py
-# writes it.
-#
-#   make PHILEMON_URL=../philemon   the same release, out of a local copy
-#   make PHILEMON_SRC=../philemon   that checkout as it is
-#
-# only the image asks for him, so building the kernel alone never
-# fetches anything. the kernel is handed one struct, in rdi, and the
-# protocol is its own, in include/velvet/boot.h; tests/test_boot.c
-# holds his declaration of it against the kernel's. which release, and
-# where it is, are named at the top with the other names, for the reason
-# BOOTIMG is
-#
-# always asked, the way a tree that builds this kernel asks for it: his
-# makefile answers in a moment when nothing changed, and leaves the
-# files alone, so the image is not rewritten for the asking
-$(LOADER) &: philemon-release.mk FORCE
-ifeq ($(PHILEMON_SRC),$(PHILEMON_RELEASE))
-	@python3 tools/philemon.py fetch '$(PHILEMON_SRC)' '$(PHILEMON_URL)' \
-		'$(PHILEMON_VERSION)'
-else
-	@python3 tools/philemon.py local '$(PHILEMON_SRC)'
-endif
-	@$(MAKE) --no-print-directory -C $(PHILEMON_SRC) \
-		BINDIR=$(abspath $(BINDIR)/boot) OBJROOT=$(abspath $(OBJROOT)/loader)
-
-$(BOOTIMG): $(LOADER) $(BINDIR)/$(KERNEL) $(RAMDISK)
-	@python3 $(PHILEMON_SRC)/tools/mkboot.py $@ $(LOADER) \
-		$(BINDIR)/$(KERNEL) $(RAMDISK)
-
-bootimg: $(BOOTIMG)
-
-# two drives: the one philemon is on, and the one with the files. the
-# boot image goes first and is named as the boot device twice over:
-# `order=c` so the bios does not go looking for a floppy it has not got,
-# and a bootindex on each so the order is not left to chance.
-#
-# the kernel does not care which is which: it tries every drive until one
-# has a filesystem it recognises, and the boot image has none
-#   make run            four cpus, 2G
-#   make run CPUS=1     one, which must always still work
-#   make run MEM=512M QEMU_EXTRA="-d int"
-#
-# ports 5555 (tcp) and 5556 (udp) are forwarded in from the host, so a
-# program running *inside* can be reached from outside. without them the
-# guest can only ever make outbound connections, which tests half of tcp
-# and none of a server.
-#
-# and the forward is the *only* way in. qemu's user-mode networking is a
-# userspace nat, so 10.0.2.15 is not an address the host can route to:
-# `nc -u 10.0.2.15 5556` from outside goes nowhere at all, silently,
-# which looks exactly like a guest that is ignoring its own port. it is
-# `nc -u localhost 5556` that arrives
-run: $(BOOTIMG) $(DISK)
-	qemu-system-x86_64 -M q35 -m $(MEM) -smp $(CPUS) -serial stdio \
-		-boot order=c \
-		-drive id=boot,file=$(BOOTIMG),format=raw,if=none \
-		-device ide-hd,drive=boot,bus=ide.0,bootindex=0 \
-		-drive id=data,file=$(DISK),format=raw,if=none \
-		-device ide-hd,drive=data,bus=ide.1,bootindex=1 \
-		-netdev user,id=n0,hostfwd=tcp::5555-:5555,hostfwd=udp::5556-:5556 \
-		-device e1000,netdev=n0 \
-		$(QEMU_EXTRA)
-
 # the disk, which is a real filesystem rather than an archive: built out
 # of whatever is in base/diskroot/, with the programs linked against
 # musl's shared library and the machine's own libc's, and their loaders
-# and libraries, beside it, and attached to qemu as a second drive. it
-# is deliberately NOT rebuilt by `make run` once it exists: the whole
-# point is that what you write to it stays written, and regenerating it
-# every boot would quietly undo that. `make disk` starts over when you
-# want a clean one.
+# and libraries, beside it, and attached to qemu as the machine's one
+# drive. the selftests run on a fresh copy of it each time, so nothing
+# writes to this one.
 #
 # three partitions: the system, somewhere to *work* that is not the
 # system, and a fat32 one, so the partition scan has something of another
 # kind to find. the system partition is built by the C formatter, so the
-# disk the machine boots is a real ext4, extents and all. the work image
+# disk the machine runs on is a real ext4, extents and all. the work image
 # is made smaller than the partition it goes in, and that is deliberate:
 # 8 MiB of filesystem inside 24 MiB of partition is exactly the situation
-# the resize call exists for, so `make run` boots a machine with
-# something to grow
+# the resize call exists for, so the machine has something to grow
 $(DISK): $(T)/mkext4 tools/mkfat.py tools/mkdisk.py $(MACHINE_LOADER) \
          $(MACHINE_DYNAMIC) $(MACHINE_NATIVE) \
          $(shell find base/diskroot -type f 2>/dev/null)
@@ -505,11 +412,6 @@ $(DISK): $(T)/mkext4 tools/mkfat.py tools/mkdisk.py $(MACHINE_LOADER) \
 	@python3 tools/mkfat.py  $(BINDIR)/compendium.img base/diskroot 24 >/dev/null
 	@python3 tools/mkdisk.py $@ gpt $(BINDIR)/diskroot.img:linux $(BINDIR)/work.img:work \
 		$(BINDIR)/compendium.img:fat32
-
-.PHONY: disk
-disk:
-	@rm -f $(DISK)
-	@$(MAKE) --no-print-directory $(DISK)
 
 #
 # the testable guts of the kernel are deliberately split from the parts
@@ -861,10 +763,8 @@ ext4-image: $(T)/mkext4
 # the kernel itself is a prerequisite, and that is not decoration. twice
 # now every host suite has passed while the kernel did not link: disk.c
 # is compiled into no host test, so nothing but building the real thing
-# catches a missing function there. and the boot image, because the boot
-# test and the selftests boot it, and a run of the suites that never
-# wrote one would not notice when one could not be written
-test: checkfmt checkarch portable-check $(BINDIR)/$(KERNEL) $(BOOTIMG) \
+# catches a missing function there
+test: checkfmt checkarch portable-check $(BINDIR)/$(KERNEL) \
       $(RAMDISK) $(TEST_BINS) $(TOOL_BINS) \
       fat32-image ext4-image part-images
 	@fail=0; \
@@ -1016,7 +916,7 @@ arch-check:
 
 # the selftests, run where a program is run: the kernel started headless
 # by qemu, with the archive as its initramfs and a fresh copy of the disk
-# `make run` boots as its one drive, the archive's /init told which to
+# as its one drive, the archive's /init told which to
 # run, each run as guest, and every result read back as TAP. then the
 # machine powering itself off, and that copy of the disk checked on the
 # build machine by fsckext4 and readext4.py. needs qemu.

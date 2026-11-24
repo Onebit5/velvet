@@ -35,7 +35,7 @@ at a glance
                        signals, init, locks
     init/              kmain, and the handoff the loader leaves behind
     sources.mk         which of the above the kernel is made of
-    base/diskroot/     the files on the data disk in `make run` (input)
+    base/diskroot/     the files on the selftests' disk (input)
     tests/             the host suites, run by `make test`
     tools/             the checkers and image builders: the python ones, and
                        the C ones that replace them
@@ -122,20 +122,18 @@ account is in `the architecture boundary <subsystems/arch.rst>`_ and in
 inputs and outputs
 ------------------
 
-``base/diskroot/`` is an *input*, copied onto the data disk by ``make
-run``, with programs linked against musl's shared libc and the machine's
+``base/diskroot/`` is an *input*, copied onto the disk the selftests run
+on, with programs linked against musl's shared libc and the machine's
 own in ``bin/``, and their loaders and libraries where each libc keeps
-them, put beside it. the boot tar the loader hands
-the kernel has no input directory: it is ``/init``, the selftests under
-``selftests/`` and the checker in ``bin/``, built from
-``tools/testing/selftests/`` and ``tools/``, and nothing else. it is the
-smallest medium the kernel can be booted and tested on, and a system
-built on the kernel packs its own.
+them, put beside it. the archive the kernel is started with has no input
+directory: it is ``/init``, the selftests under ``selftests/`` and the
+checker in ``bin/``, built from ``tools/testing/selftests/`` and
+``tools/``, and nothing else. it is the smallest root the kernel can be
+started and tested on, and a system built on the kernel packs its own.
 
 everything under ``bin/`` and ``obj/`` is generated and comes back out with
-``make clean``, the clone of philemon in ``obj/philemon/`` included. the
-boot image, ``velvet.img``, is written by his ``tools/mkboot.py`` and
-carries him, the kernel and the ramdisk. `building`_ is the details,
+``make clean``. the kernel is the one thing built for anybody else, and
+there is no image to start it from: `building`_ is the details,
 including how another tree builds the kernel into its own ``bin/``
 instead.
 
