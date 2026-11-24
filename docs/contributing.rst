@@ -304,20 +304,18 @@ back first.
 
 the second job, ``build-and-test``, installs the toolchain and then, in order:
 
-``make test``
-   the host suites, the real kernel sources compiled as ordinary linux
-   programs, plus ``checkfmt``, ``checkarch``, the portable build and the
-   checks against other implementations. this is fast, it needs no qemu,
-   and it catches most of what the rest would.
-
 ``make``
    the kernel, with the machine's gcc, nasm and ld.
 
 ``make kselftest``
-   have qemu start the kernel headless, with the selftests' archive as
-   its initramfs, and its ``/init`` run them in ring 3, as guest, then
-   check that the machine powered itself off and that the disk they used
-   was left unmounted and clean.
+   first the host suites, the real kernel sources compiled as ordinary
+   linux programs, plus ``checkfmt``, ``checkarch``, the portable build
+   and the checks against other implementations. they are fast, need no
+   qemu, and catch most of what the rest would. then qemu starts the
+   kernel headless, with the selftests' archive as its initramfs, and its
+   ``/init`` runs them in ring 3, as guest, and last the run checks that
+   the machine powered itself off and that the disk they used was left
+   unmounted and clean.
    a selftest that fails is a promise to programs broken, and the change
    that broke it is what gets fixed: the kernel does not break userspace.
    `kernel selftests <dev-tools/kselftest.rst>`_ has the rest.

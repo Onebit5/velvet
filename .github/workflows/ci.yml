@@ -55,28 +55,28 @@ jobs:
           dpkg-query -W musl-tools
           qemu-system-x86_64 --version | head -1
 
-      # the fast feedback first: these are ordinary linux programs and
-      # they catch most of what the selftests would
-      - name: host tests
-        run: make test
-
       - name: build the kernel
         run: make
 
-      # and ring 3, from where a program stands: the selftests, built
-      # with musl, a libc that has never heard of this kernel, and run as
-      # guest. one that fails is a program broken somewhere, and the
+      # every check there is, the fast feedback first: the host suites
+      # and the checkers, ordinary linux programs that catch most of what
+      # the rest would and need no machine. then ring 3, from where a
+      # program stands: the selftests, built with musl, a libc that has
+      # never heard of this kernel, and run as guest on the kernel qemu
+      # starts. one that fails is a program broken somewhere, and the
       # kernel does not break userspace. after them the machine powers
       # itself off, and the disk they used is checked from the runner
-      - name: selftests
+      - name: host suites and selftests
         run: make kselftest
 
-      - name: keep the boot image and the serial logs
+      # what the machine was started with, and what it said
+      - name: keep the kernel, its archive and the serial log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: velvet-boot
           path: |
-            velvet.img
+            bin/velvet
+            bin/ramdisk.tar
             bin/*-kselftest.log
           if-no-files-found: warn
