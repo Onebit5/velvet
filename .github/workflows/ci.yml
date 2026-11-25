@@ -43,7 +43,7 @@ jobs:
         run: |
           sudo apt-get -o APT::Architecture-Variants= update -qq
           sudo apt-get -o APT::Architecture-Variants= install -y \
-            --no-install-recommends nasm musl-tools qemu-system-x86
+            --no-install-recommends nasm musl-tools qemu-system-x86 bzip2
           sudo apt-get -o APT::Architecture-Variants= install -y \
             --no-install-recommends --reinstall libc6 libc6-dev
 
