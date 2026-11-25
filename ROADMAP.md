@@ -73,6 +73,10 @@ not touched: a shell, `ls`, `sed`, `awk` and a hundred more, each written
 against linux by people who have never heard of this machine. its own
 test suite is the check, run the same way here as on linux, and the
 difference between the two runs is the list of what is still not linux.
+and the machine it runs on is the kernel and nothing more: the tree
+builds the kernel, with no image and no loader beside it, and qemu starts
+it itself, the way a hypervisor starts a kernel, so what is under test is
+only ever the kernel. what starts it on a machine is a system's.
 *ends when busybox's shell runs busybox's tests here, and every failure is
 either fixed or written down as a decision.*
 
