@@ -72,8 +72,7 @@ then:
 ```
 make lint            # the style guide, checked (whole tree, or FILES=fs/ext4.c)
 make                 # the kernel, bin/velvet, and nothing else
-make test            # the host test suites and the checkers (no qemu needed)
-make kselftest       # run the selftests in ring 3, as guest or as root (TARGETS=sched for one)
+make kselftest       # the host suites and checkers, then the selftests in ring 3 (TARGETS=sched for one)
 make kernelrelease   # print the version
 ```
 

@@ -68,10 +68,9 @@ sees it:
 .. code-block:: sh
 
    make            # the kernel, bin/velvet
-   make test       # the host suites; no qemu, about a second
-   make kselftest  # the selftests in ring 3, then the way down and the disk
+   make kselftest  # the host suites, the selftests, the way down, the disk
 
-`building`_ has the toolchain and every target. if ``make test`` does not
+`building`_ has the toolchain and every target. if ``make kselftest`` does not
 pass on your machine before your change, fix that first; you cannot tell your
 change's failures from the ones that were already there.
 
@@ -95,7 +94,7 @@ the workflow
 
 #. **write the commit messages** as described below.
 
-#. **run the checks locally**: ``make test``, ``make``, ``make kselftest``.
+#. **run the checks locally**: ``make``, ``make kselftest``.
    the same commands CI runs.
 
 #. **push and open the pull request** against ``master``. its description
@@ -227,8 +226,8 @@ the rules that come with it:
   where that is the rule, and it is the rule because mail is read from the
   top.
 - **a patch is a patch.** arriving by mail does not lower the standard it is
-  held to: `code style <coding-style.rst>`_ applies, and so do ``make lint``,
-  ``make test`` and ``make kselftest``.
+  held to: `code style <coding-style.rst>`_ applies, and so do ``make lint``
+  and ``make kselftest``.
 
 if enough people want it, this becomes a real mailing list. `patchwork`_ would
 track the patches, and `public-inbox`_ would keep an archive that is

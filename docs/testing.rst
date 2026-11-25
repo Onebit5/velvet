@@ -27,14 +27,15 @@ nothing to lock out anyway. that is what lets the real spinlocks,
 allocators and scheduler run in a test process. see `testability
 <coding-style.rst>`_ for the rule that keeps this seam alive.
 
-``make test``
--------------
+the host target
+---------------
 
-the entry point, and the first thing CI runs. no qemu, about a minute:
+the first target of ``make kselftest``, and so the first thing CI runs.
+no qemu, about half a minute, and on its own:
 
 .. code-block:: sh
 
-   make test
+   make kselftest TARGETS=host
 
 it builds and runs three kinds of thing.
 
@@ -186,9 +187,10 @@ each suite is an ordinary binary in ``bin/tests/``:
    make bin/tests/tcp
    ./bin/tests/tcp
 
-``make test`` is still the thing to run before pushing, because it also
-runs the static checks and the foreign-implementation comparisons, and a
-suite passing on its own does not mean the tree is clean.
+``make kselftest`` is still the thing to run before pushing, because its
+host target also runs the static checks and the foreign-implementation
+comparisons, and a suite passing on its own does not mean the tree is
+clean.
 
 what CI does with all of this
 -----------------------------

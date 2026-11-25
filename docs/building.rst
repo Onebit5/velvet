@@ -67,15 +67,14 @@ the targets
    files you name. it is the first thing CI runs, because it needs nothing
    built.
 
-``make test``
-   the host test suites and every checker. no qemu, about a minute. this is
-   the same command CI runs first, and `testing`_ is the full account.
-
 ``make kselftest``
-   the selftests, in ring 3, on the kernel qemu starts with their archive
-   as its initramfs and their disk as its one drive. `kernel selftests
-   <dev-tools/kselftest.rst>`_ is the full account, running one by hand
-   included.
+   every check there is. first the host test suites and every checker,
+   which need no qemu and take about half a minute, ``TARGETS=host`` on
+   their own, and `testing`_ is the full account of them. then the
+   selftests, in ring 3, on the kernel qemu starts with their archive as
+   its initramfs and their disk as its one drive. `kernel selftests
+   <dev-tools/kselftest.rst>`_ is the full account of those, running one
+   by hand included. it is the command CI runs.
 
 ``make fuzz``
    the parsers that read from the wire and from disks, fed random and
@@ -140,7 +139,7 @@ the include path and the version
    inputs.
 
 the suites and the python checkers find their images under ``bin/tests/``,
-so ``make test`` is run here with ``BINDIR`` left alone.
+so ``make kselftest`` is run here with ``BINDIR`` left alone.
 
 the build tree
 --------------

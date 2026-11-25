@@ -50,6 +50,6 @@ make kselftest TARGETS=...
 
 ## does the suite see it?
 
-- [ ] `make test` fails
-- [ ] `make kselftest` fails
+- [ ] `make kselftest TARGETS=host` fails, a host suite or a checker
+- [ ] `make kselftest` fails, a selftest
 - [ ] it only happens by hand

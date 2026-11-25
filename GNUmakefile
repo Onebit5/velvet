@@ -10,8 +10,8 @@ KERNELRELEASE = $(VERSION).$(PATCHLEVEL).$(SUBLEVEL)
 #   make            -> the kernel, bin/velvet, and nothing else
 #   make kernel     -> the same
 #   make tools      -> the C build tools, bin/tests/
-#   make test       -> the host suites and every checker
-#   make kselftest  -> the selftests, in ring 3 on the kernel qemu starts
+#   make kselftest  -> the host suites and every checker, then the
+#                      selftests, in ring 3 on the kernel qemu starts
 #   make kernelrelease -> print the version
 #   make clean
 #
@@ -40,9 +40,9 @@ OBJROOT ?= obj
 DISK := $(BINDIR)/disk.img
 
 # the host suites and the C tools. the suites and the python checkers find
-# their images under bin/tests/, so `make test` is run with BINDIR left
-# alone; another BINDIR is for building the kernel and its tools, not for
-# testing them
+# their images under bin/tests/, so `make kselftest` is run with BINDIR
+# left alone; another BINDIR is for building the kernel and its tools,
+# not for testing them
 T := $(BINDIR)/tests
 
 NASM := nasm
@@ -256,9 +256,9 @@ SELFTEST_ROOT := fs/blockdev fs/fsck fs/mknod fs/mount fs/root net/dhcp
 # this one has: threads, futexes, posix_spawn, what a process has had of
 # the cpus, a process's own directory in /proc and what /proc says of the
 # machine, asked through a libc that has never heard of this kernel.
-# make test runs them as programs on the machine the build is on as
-# well, and each saying ok there is the check that what they ask is
-# answered the same on both
+# the host target of make kselftest runs them as programs on the machine
+# the build is on as well, and each saying ok there is the check that
+# what they ask is answered the same on both
 SELFTEST_BOTH := fs/procself fs/procstat fs/ps mm/meminfo mm/shared \
                  sched/futex sched/pthread sched/robust sched/script \
                  sched/spawn sched/usage
@@ -657,7 +657,7 @@ $(T)/serial:   tests/test_serial.c   drivers/serial.c \
 # they are compiled one at a time with -MMD and the .d files are
 # included; the tests are compiled straight to a binary in one step and
 # had no header prerequisites at all. so editing a header and running
-# `make test` ran the *previous* binaries and reported them passing,
+# the suites ran the *previous* binaries and reported them passing,
 # which is the worst possible failure for a test suite, since it is
 # indistinguishable from the change being harmless.
 #
@@ -701,7 +701,6 @@ toolcheck: $(TOOL_BINS) $(BINDIR)/$(KERNEL) $(RAMDISK) ext4-image
 hashcheck: $(T)/hash
 	@python3 tools/hashcheck.py
 
-.PHONY: test
 # the fat32 suite runs against a real filesystem rather than a fixture,
 # so it gets a throwaway image built by the same tool that builds the
 # real one. rebuilt every time, without fail: the tests write to it, and
@@ -760,75 +759,6 @@ ext4-image: $(T)/mkext4
 # what keeps the driver honest about reading both
 	@$(T)/mkext4 $(T)/ext4.img $(T)/ext4root 16 >/dev/null
 
-# the kernel itself is a prerequisite, and that is not decoration. twice
-# now every host suite has passed while the kernel did not link: disk.c
-# is compiled into no host test, so nothing but building the real thing
-# catches a missing function there
-test: checkfmt checkarch portable-check $(BINDIR)/$(KERNEL) \
-      $(RAMDISK) $(TEST_BINS) $(TOOL_BINS) \
-      fat32-image ext4-image part-images
-	@fail=0; \
-	for t in $(TEST_BINS); do \
-		printf '  %-10s ' "$$(basename $$t)"; \
-		case $$t in *fat32) arg=$(T)/fat32.img;; \
-			*elf) arg=$(SELFTEST_INIT);; *) arg=;; esac; \
-		if out=$$(./$$t $$arg 2>&1); then \
-			echo 'ok'; \
-		else \
-			echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-		fi; \
-	done; \
-	printf '  %-10s ' fatfsck; \
-	if out=$$(python3 tools/readfat.py $(T)/fat32.img 2>&1); then \
-		echo 'ok'; \
-	else \
-		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-	fi; \
-	printf '  %-10s ' fsckcheck; \
-	if out=$$(python3 tools/fsckcheck.py 2>&1); then \
-		echo 'ok'; \
-	else \
-		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-	fi; \
-	printf '  %-10s ' fsck; \
-	if out=$$(python3 tools/readext4.py $(T)/ext4.img 2>&1); then \
-		echo 'ok'; \
-	else \
-		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-	fi; \
-	printf '  %-10s ' mkfsck; \
-	if out=$$(python3 tools/readext4.py $(T)/mkfs.img 2>&1); then \
-		echo 'ok'; \
-	else \
-		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-	fi; \
-	printf '  %-10s ' growcheck; \
-	if out=$$(python3 tools/readext4.py $(T)/resize.img 2>&1); then \
-		echo 'ok'; \
-	else \
-		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-	fi; \
-	printf '  %-10s ' toolcheck; \
-	if out=$$(python3 tools/toolcheck.py 2>&1); then \
-		echo 'ok'; \
-	else \
-		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-	fi; \
-	printf '  %-10s ' hashcheck; \
-	if out=$$(python3 tools/hashcheck.py 2>&1); then \
-		echo 'ok'; \
-	else \
-		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-	fi; \
-	for t in $(SELFTEST_BOTH); do \
-		printf '  %-10s ' "$$t"; \
-		if out=$$(./$(BINDIR)/selftests/$$t 2>&1); then \
-			echo 'ok'; \
-		else \
-			echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-		fi; \
-	done; \
-	if [ $$fail -eq 0 ]; then echo '  all suites passed'; else exit 1; fi
 
 # the ext2 image is checked *after* the suite has finished writing to
 # it, by a reader written from the on-disk layout rather than from the
@@ -930,9 +860,81 @@ arch-check:
 #   make kselftest TARGETS=host     the host suites and nothing else
 TARGETS ?= host $(sort $(patsubst %/,%,$(dir $(SELFTESTS))))
 
+# what the host target needs built. the kernel itself is one, and that is
+# not decoration. twice now every host suite has passed while the kernel
+# did not link: disk.c is compiled into no host test, so nothing but
+# building the real thing catches a missing function there
+HOST_CHECKS := checkfmt checkarch portable-check $(BINDIR)/$(KERNEL) \
+               $(RAMDISK) $(TEST_BINS) $(TOOL_BINS) \
+               fat32-image ext4-image part-images
+
 .PHONY: kselftest
-kselftest: $(if $(filter host,$(TARGETS)),test) \
+kselftest: $(if $(filter host,$(TARGETS)),$(HOST_CHECKS)) \
            $(BINDIR)/$(KERNEL) $(RAMDISK) $(DISK) $(T)/fsckext4
+ifneq ($(filter host,$(TARGETS)),)
+	@fail=0; \
+	for t in $(TEST_BINS); do \
+		printf '  %-10s ' "$$(basename $$t)"; \
+		case $$t in *fat32) arg=$(T)/fat32.img;; \
+			*elf) arg=$(SELFTEST_INIT);; *) arg=;; esac; \
+		if out=$$(./$$t $$arg 2>&1); then \
+			echo 'ok'; \
+		else \
+			echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+		fi; \
+	done; \
+	printf '  %-10s ' fatfsck; \
+	if out=$$(python3 tools/readfat.py $(T)/fat32.img 2>&1); then \
+		echo 'ok'; \
+	else \
+		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+	fi; \
+	printf '  %-10s ' fsckcheck; \
+	if out=$$(python3 tools/fsckcheck.py 2>&1); then \
+		echo 'ok'; \
+	else \
+		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+	fi; \
+	printf '  %-10s ' fsck; \
+	if out=$$(python3 tools/readext4.py $(T)/ext4.img 2>&1); then \
+		echo 'ok'; \
+	else \
+		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+	fi; \
+	printf '  %-10s ' mkfsck; \
+	if out=$$(python3 tools/readext4.py $(T)/mkfs.img 2>&1); then \
+		echo 'ok'; \
+	else \
+		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+	fi; \
+	printf '  %-10s ' growcheck; \
+	if out=$$(python3 tools/readext4.py $(T)/resize.img 2>&1); then \
+		echo 'ok'; \
+	else \
+		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+	fi; \
+	printf '  %-10s ' toolcheck; \
+	if out=$$(python3 tools/toolcheck.py 2>&1); then \
+		echo 'ok'; \
+	else \
+		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+	fi; \
+	printf '  %-10s ' hashcheck; \
+	if out=$$(python3 tools/hashcheck.py 2>&1); then \
+		echo 'ok'; \
+	else \
+		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+	fi; \
+	for t in $(SELFTEST_BOTH); do \
+		printf '  %-10s ' "$$t"; \
+		if out=$$(./$(BINDIR)/selftests/$$t 2>&1); then \
+			echo 'ok'; \
+		else \
+			echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+		fi; \
+	done; \
+	if [ $$fail -eq 0 ]; then echo '  all suites passed'; else exit 1; fi
+endif
 	@python3 $(SELFTEST_DIR)/run_kselftest.py --disk $(DISK) \
 		--fsck $(T)/fsckext4 $(BINDIR)/$(KERNEL) $(RAMDISK) \
 		$(filter $(addsuffix /%,$(TARGETS)),$(SELFTESTS))

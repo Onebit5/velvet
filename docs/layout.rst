@@ -36,7 +36,7 @@ at a glance
     init/              kmain, and the handoff the loader leaves behind
     sources.mk         which of the above the kernel is made of
     base/diskroot/     the files on the selftests' disk (input)
-    tests/             the host suites, run by `make test`
+    tests/             the host suites, run first by `make kselftest`
     tools/             the checkers and image builders: the python ones, and
                        the C ones that replace them
       testing/selftests/  the selftests: programs that check from ring 3

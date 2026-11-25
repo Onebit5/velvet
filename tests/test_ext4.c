@@ -637,7 +637,7 @@ int main(void)
          * and unmounted properly, which is the last thing a filesystem
          * ever does and the only thing that makes its log empty.
          *
-         * it matters here beyond tidiness: `make test` hands this image
+         * it matters here beyond tidiness: the host suites hand this image
          * to tools/readext4.py afterwards, and what that reader should
          * find is a filesystem somebody *finished with*, a log
          * holding nothing and a superblock not asking to be recovered.

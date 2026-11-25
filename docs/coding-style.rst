@@ -523,7 +523,7 @@ greps for inline asm and x86 includes outside ``arch/`` and fails the build;
 ``tools/portable.py`` compiles the portable half against
 ``arch/none/``. an architecture whose every function returns a deliberate
 lie, and fails on anything that cannot build against a machine that does
-not exist. ``make portable-check`` is part of ``make test`` and therefore
+not exist. ``make portable-check`` is part of ``make kselftest`` and therefore
 part of CI. see `building`_ and `the architecture boundary
 <subsystems/arch.rst>`_ for what the headers are.
 

@@ -31,7 +31,7 @@ def main():
 
     that last part is not tidiness. two of these build whole filesystem
     images, two fat32 images of 64 MiB apiece, and two ext4 ones,
-    and `make test` runs on every commit, so a run that leaves its
+    and `make kselftest` runs this on every commit, so a run that leaves its
     working directory behind leaves a tenth of a gigabyte behind with
     it. a hundred runs later /tmp is full and what fails is something
     else entirely, a long way from here."""
