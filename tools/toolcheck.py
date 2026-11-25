@@ -42,6 +42,28 @@ def main():
         shutil.rmtree(work, ignore_errors=True)
 
 
+def deep_tree(work):
+    """a tree whose first directory holds more names than come before it
+    in the root, with a directory and a file after it: the shape that a
+    formatter sharing one list between a directory and its children
+    copies the first directory of and drops the rest of, without a word.
+    mkext4 and mkfat both did, until busybox's names in /bin took /lib,
+    /sbin and /usr off the selftests' disk"""
+    root = os.path.join(work, "deeptree")
+    os.makedirs(os.path.join(root, "a", "inner"))
+    for i in range(40):
+        with open(os.path.join(root, "a", "f%02d" % i), "w") as f:
+            f.write("number %d of the first directory\n" % i)
+    with open(os.path.join(root, "a", "inner", "deep.txt"), "w") as f:
+        f.write("a directory in the first directory\n")
+    os.makedirs(os.path.join(root, "b"))
+    with open(os.path.join(root, "b", "after.txt"), "w") as f:
+        f.write("a directory after it\n")
+    with open(os.path.join(root, "z.txt"), "w") as f:
+        f.write("and a file after that\n")
+    return root
+
+
 def check(work):
     ours = os.path.join(ROOT, "bin", "tests", "bin2c")
     if not os.path.exists(ours):
@@ -181,10 +203,17 @@ def check(work):
     #
     # so both images are handed to that reader, written from the
     # on-disk layout, separately from either formatter, and both have
-    # to come back clean.
+    # to come back clean. clean is not complete: a formatter that left
+    # half the tree out writes a clean filesystem of the half it kept.
+    # so the files each image holds, as the reader lists them, have to
+    # be the same files as well, on a tree shaped to lose that half as
+    # well as on the fixtures
+    deep = deep_tree(work)
     ours = os.path.join(ROOT, "bin", "tests", "mkext4")
-    tree = os.path.join(ROOT, "bin", "tests", "ext4root")
-    if os.path.exists(ours) and os.path.isdir(tree):
+    for tree in (os.path.join(ROOT, "bin", "tests", "ext4root"), deep):
+        if not os.path.exists(ours) or not os.path.isdir(tree):
+            continue
+        trees = {}
         for who, cmd in (("python", ["python3", "tools/mkext4.py"]),
                          ("ours", [ours])):
             img = os.path.join(work, "%s.ext4" % who)
@@ -200,7 +229,15 @@ def check(work):
                       % (who, (r.stdout + r.stderr).decode(
                           errors="replace").strip()[:200]))
                 bad += 1
+                continue
+            r = run(["python3", "tools/readext4.py", img, "--tree"])
+            trees[who] = [line for line in r.stdout.decode().splitlines()
+                          if line.startswith("  ")]
             checked += 1
+        if len(trees) == 2 and trees["python"] != trees["ours"]:
+            print("  mkext4: the two images of %s do not hold the same "
+                  "files" % os.path.basename(tree))
+            bad += 1
 
     #
     # the same argument as mkext4, with a second question on top of it.
@@ -215,8 +252,9 @@ def check(work):
     # so both are handed to tools/readfat.py, written apart from either,
     # and the trees it reads back out have to match line for line.
     ours = os.path.join(ROOT, "bin", "tests", "mkfat")
-    tree = os.path.join(ROOT, "base/diskroot")
-    if os.path.exists(ours) and os.path.isdir(tree):
+    for tree in (os.path.join(ROOT, "base/diskroot"), deep):
+        if not os.path.exists(ours) or not os.path.isdir(tree):
+            continue
         trees = {}
         for who, cmd in (("python", ["python3", "tools/mkfat.py"]),
                          ("ours", [ours])):
