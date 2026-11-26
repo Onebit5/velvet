@@ -2,8 +2,9 @@ building
 ========
 
 velvet builds with a normal toolchain into a kernel and nothing else,
-and its selftests run on that kernel in qemu. there is no configure step
-and nothing to fetch beyond a handful of programs.
+and its selftests run on that kernel in qemu. there is no configure step,
+and the one thing fetched is busybox's source, once, for the selftests'
+disk.
 
 requirements
 ------------
@@ -24,19 +25,25 @@ requirements
   the libc has to be built for any x86_64, as the programs are: the one
   in ubuntu's amd64v3 archive is built for a cpu with avx2, and a
   selftest linked with it stops at its first avx2 instruction
+- the machine's linux headers, ``kernel-headers`` on fedora and
+  ``linux-libc-dev`` on debian and ubuntu, which come with its compiler
+  on both, for busybox: it is built against them and musl, since musl
+  has a libc's headers and no kernel's
+- ``bzip2``, which busybox's build packs its configuration with
 - ``qemu-system-x86_64``, only for ``make kselftest``
 
 on fedora:
 
 .. code-block:: sh
 
-   dnf install gcc nasm make python3 musl-gcc musl-libc-static qemu-system-x86
+   dnf install gcc nasm make python3 musl-gcc musl-libc-static bzip2 \
+       qemu-system-x86
 
 on debian or ubuntu:
 
 .. code-block:: sh
 
-   apt-get install gcc nasm make python3 musl-tools qemu-system-x86
+   apt-get install gcc nasm make python3 musl-tools bzip2 qemu-system-x86
 
 the targets
 -----------
@@ -148,7 +155,8 @@ everything generated comes back out with ``make clean``:
 
 ``bin/``
    the kernel; the archive the selftests run from, ``ramdisk.tar``, and
-   the disk they run on, ``disk.img``; the test binaries and the C tools.
+   the disk they run on, ``disk.img``, with busybox installed in
+   ``busyboxroot/`` before it goes on; the test binaries and the C tools.
 
 ``obj/``
    one object tree per architecture. ``obj/x86_64/``, so switching
@@ -156,6 +164,11 @@ everything generated comes back out with ``make clean``:
    machine's kernel and report a relocation error rather than what you did.
    and ``obj/include/generated/version.h``, which the build writes from the
    top of the ``GNUmakefile`` and rewrites only when the version changes.
+   and ``obj/busybox/``: the release
+   ``tools/testing/selftests/busybox/release.mk`` names, fetched once and
+   checked by its sum, its source, unpacked afresh for each build, and
+   the build's log. ``BUSYBOX_URL`` fetches it from a mirror, and a
+   tarball with the right sum put there by hand is used as it is.
 
 ``base/diskroot/`` is input, not output: the files that go onto the
 selftests' disk come from it, and the programs linked against musl's

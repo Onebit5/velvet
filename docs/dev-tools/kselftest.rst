@@ -97,18 +97,22 @@ run as root. it says so before the test starts::
    init: selftests/fs/blockdev is root's, and runs as root
 
 the machine has one drive: a copy of ``bin/disk.img``, the selftests'
-disk, made fresh for each run and thrown away after it, so a test
-that writes leaves nothing for the next run to trip on, and a call about
+disk, made fresh for each run and thrown away after it, so a test that
+writes leaves nothing for the next run to trip on, and a call about
 filesystems has real ones to answer about. before it asks anything,
 ``/init`` does what a system's does: it mounts ``/proc``, mounts the
 drive's first filesystem, moves ``/dev`` and ``/proc`` onto it and makes
 it the root with ``pivot_root``, the archive it came from going to
 ``/boot``, and mounts the work filesystem, which is smaller than its
 partition, at ``/work``. the tests are then under ``/boot/selftests``,
-and with no disk they stay where they were, under ``/selftests``. it has
-an e1000 too, on qemu's own network, with its dhcp server and its router
-at 10.0.2.2, and the interface is down and has no address until a test
-says otherwise; one that brings it up puts it back down.
+and with no disk they stay where they were, under ``/selftests``. the
+disk's own root holds busybox, installed the way busybox installs
+itself, ``/bin/busybox`` and a link for each of its programs in
+``/bin``, ``/sbin``, ``/usr/bin`` and ``/usr/sbin``, so ``/bin/sh`` is
+its shell. it has an e1000 too, on qemu's own network, with its dhcp
+server and its router at 10.0.2.2, and the interface is down and has no
+address until a test says otherwise; one that brings it up puts it back
+down.
 
 running a subset of selftests
 -----------------------------

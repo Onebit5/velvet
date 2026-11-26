@@ -376,12 +376,25 @@ $(RAMDISK): $(SELFTEST_INIT) $(MACHINE_FSCK) $(SELFTEST_BINS) \
 		--mtime=@0 -cf $@ \
 		-C $(abspath $(BINDIR)) --no-recursion $(SELFTEST_TAR)
 
+# busybox, the programs 0.4.11 holds the kernel to, by the release
+# release.mk names: fetched once, checked by its sum, built from its own
+# defconfig with musl, for any x86_64, and installed with a link for
+# each of its programs. tools/busybox.py says what of the defconfig is
+# changed, and why
+include $(SELFTEST_DIR)/busybox/release.mk
+BUSYBOX_ROOT := $(BINDIR)/busyboxroot
+BUSYBOX := $(BUSYBOX_ROOT)/bin/busybox
+
+$(BUSYBOX): $(SELFTEST_DIR)/busybox/release.mk tools/busybox.py
+	@python3 tools/busybox.py $(OBJROOT)/busybox $(BUSYBOX_ROOT) \
+		'$(MUSL_GCC)' '$(HOSTCC)' '$(MACHINE_CPU)' '$(BUSYBOX_URL)'
+
 # the disk, which is a real filesystem rather than an archive: built out
-# of whatever is in base/diskroot/, with the programs linked against
-# musl's shared library and the machine's own libc's, and their loaders
-# and libraries, beside it, and attached to qemu as the machine's one
-# drive. the selftests run on a fresh copy of it each time, so nothing
-# writes to this one.
+# of whatever is in base/diskroot/, with busybox installed on it the way
+# it installs itself, the programs linked against musl's shared library
+# and the machine's own libc's, and their loaders and libraries, beside
+# it, and attached to qemu as the machine's one drive. the selftests
+# run on a fresh copy of it each time, so nothing writes to this one.
 #
 # three partitions: the system, somewhere to *work* that is not the
 # system, and a fat32 one, so the partition scan has something of another
@@ -391,10 +404,11 @@ $(RAMDISK): $(SELFTEST_INIT) $(MACHINE_FSCK) $(SELFTEST_BINS) \
 # 8 MiB of filesystem inside 24 MiB of partition is exactly the situation
 # the resize call exists for, so the machine has something to grow
 $(DISK): $(T)/mkext4 tools/mkfat.py tools/mkdisk.py $(MACHINE_LOADER) \
-         $(MACHINE_DYNAMIC) $(MACHINE_NATIVE) \
+         $(MACHINE_DYNAMIC) $(MACHINE_NATIVE) $(BUSYBOX) \
          $(shell find base/diskroot -type f 2>/dev/null)
 	@rm -rf $(BINDIR)/diskroot
 	@cp -r base/diskroot $(BINDIR)/diskroot
+	@cp -a $(BUSYBOX_ROOT)/. $(BINDIR)/diskroot/
 	@mkdir -p $(BINDIR)/diskroot/bin $(BINDIR)/diskroot/lib
 	@install -m 0755 $(MACHINE_DYNAMIC) $(MACHINE_NATIVE) \
 		$(BINDIR)/diskroot/bin/
