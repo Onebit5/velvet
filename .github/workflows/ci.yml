@@ -55,6 +55,15 @@ jobs:
           dpkg-query -W musl-tools
           qemu-system-x86_64 --version | head -1
 
+      # busybox's release, kept from one run to the next, so a run asks
+      # busybox.net for it only when release.mk names another one. the
+      # sum is checked on a kept tarball as it is on a fetched one
+      - name: keep busybox's tarball
+        uses: actions/cache@v4
+        with:
+          path: obj/busybox/busybox-*.tar.bz2
+          key: busybox-${{ hashFiles('**/busybox/release.mk') }}
+
       - name: build the kernel
         run: make
 
