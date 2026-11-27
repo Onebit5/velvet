@@ -550,6 +550,12 @@ struct store_ops {
                      size_t size);
     bool (*mknod)(size_t which, const char *path, uint32_t u_mode,
                   uint32_t u_uid, uint32_t u_gid, uint32_t u_rdev);
+    /*
+     * a regular file held open and let go of, by its inode: a file
+     * unlinked while it is held stays whole until the last let go
+     */
+    bool (*hold)(size_t sz_which, uint32_t u_ino);
+    void (*let_go)(size_t sz_which, uint32_t u_ino);
 };
 
 static bool disk_create_node(size_t which, const char *path, uint32_t u_mode,
@@ -600,16 +606,61 @@ static bool ramfs_mknod_node(size_t sz_fs, const char *str_path,
                       NULL);
 }
 
+static bool ramfs_hold_node(size_t sz_fs, uint32_t u_ino)
+{
+    (void)sz_fs;
+    ramfs_hold(u_ino);
+    return true;
+}
+
+static void ramfs_let_go_node(size_t sz_fs, uint32_t u_ino)
+{
+    (void)sz_fs;
+    ramfs_let_go(u_ino);
+}
+
 static const struct store_ops s_disk_ops = {
     disk_create_node, disk_mkdir, disk_rmdir, disk_unlink, disk_rename,
     disk_chmod, disk_chown, disk_symlink, disk_readlink, disk_mknod,
+    disk_hold, disk_let_go,
 };
 
 static const struct store_ops s_ramfs_ops = {
     ramfs_create_node, ramfs_mkdir_node, ramfs_rmdir, ramfs_unlink,
     ramfs_rename, ramfs_chmod, ramfs_chown, ramfs_symlink_node,
-    ramfs_readlink, ramfs_mknod_node,
+    ramfs_readlink, ramfs_mknod_node, ramfs_hold_node, ramfs_let_go_node,
 };
+
+/* the operations of what keeps a node's names, or NULL for none */
+static const struct store_ops *store_of(const struct vfs_file *p_node)
+{
+    switch (p_node->kind) {
+    case VFS_DISK:
+        return &s_disk_ops;
+    case VFS_RAMFS:
+        return &s_ramfs_ops;
+    default:
+        return NULL;
+    }
+}
+
+/*
+ * a regular file held while it is open, by what keeps its names. what
+ * keeps none has no unlink to outlive, and nothing to hold
+ */
+static bool hold(const struct vfs_file *p_node)
+{
+    const struct store_ops *p_ops = store_of(p_node);
+    return p_ops == NULL || p_ops->hold(p_node->mount, p_node->u_ino);
+}
+
+static void let_go(const struct vfs_file *p_node)
+{
+    const struct store_ops *p_ops = store_of(p_node);
+    if (p_ops != NULL) {
+        p_ops->let_go(p_node->mount, p_node->u_ino);
+    }
+}
 
 /*
  * the mount a name is under, kept until mount_leave, when what is there
@@ -1419,12 +1470,10 @@ static int64_t node_seek(struct file *p_file, int64_t i_offset, int i_whence)
     return i_to;
 }
 
-/* a file in memory stays, unlinked or not, while it is open */
+/* a file stays, unlinked or not, while it is open */
 static void node_release(struct file *p_file)
 {
-    if (p_file->node.kind == VFS_RAMFS) {
-        ramfs_let_go(p_file->node.u_ino);
-    }
+    let_go(&p_file->node);
     opened(&p_file->node, -1);
 }
 
@@ -1511,13 +1560,15 @@ struct file *vfs_open_file(const struct vfs_file *p_node, uint32_t u_mode)
         }
         return p_dir;
     }
-    struct file *p_file = file_alloc(&node_ops, u_mode, FILE_TYPE_REGULAR);
-    if (p_file != NULL) {
-        p_file->node = *p_node;
-        if (p_node->kind == VFS_RAMFS) {
-            ramfs_hold(p_node->u_ino);
-        }
-        opened(p_node, 1);
+    if (!hold(p_node)) {
+        return NULL;
     }
+    struct file *p_file = file_alloc(&node_ops, u_mode, FILE_TYPE_REGULAR);
+    if (p_file == NULL) {
+        let_go(p_node);
+        return NULL;
+    }
+    p_file->node = *p_node;
+    opened(p_node, 1);
     return p_file;
 }

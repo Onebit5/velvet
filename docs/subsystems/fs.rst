@@ -639,7 +639,15 @@ does not understand it refuses to write rather than guessing at.
     make things. the parent has to exist; the name has no 8.3 rule to obey, which is most of why this exists
 
 ``bool ext4_unlink(struct ext4 *fs, const char *path);``
-    and unmake them
+    and unmake them. a file whose last name goes is freed with it
+
+``bool ext4_unlink_keep(struct ext4 *fs, const char *path);``
+    the name and the link taken away, and the file left whole at a link
+    count of 0, for a file something still holds open
+
+``bool ext4_forget(struct ext4 *fs, uint32_t ino);``
+    a file kept that way, freed by its inode once nothing holds it: its
+    blocks and its inode given back. a file that has a name is left alone
 
 ``bool ext4_truncate(struct ext4 *fs, struct ext4_file *f, uint64_t u_size);``
     a regular file made any length. longer reads as zeroes past the old
@@ -717,7 +725,25 @@ where each hangs in the namespace is the namespace's to say.
     directories, made and unmade. the same 8.3 rule as disk_create
 
 ``bool disk_unlink(size_t which, const char *path);``
-    remove a file, and give its clusters back.
+    remove a file's name. on ext4, a file held open keeps its blocks and
+    its inode, an orphan read and written through whatever holds it,
+    until the last let go frees it; one held by nothing is freed at once.
+    freed at the unlink while it was open, it was a file a descriptor or
+    a mapping went on writing into blocks the disk no longer counted as
+    used, and into the next file given its inode. on fat the clusters go
+    at once, open or not, which is that bug in fat's half: fat has no
+    inode to keep a count against, and nothing keeps one yet. and an
+    orphan is on the disk only as an inode nothing names, so a machine
+    that stops before the last let go leaves one for the checker, where
+    ext4 itself keeps a list of them for the next mount to free; the
+    machine going down cleanly frees every orphan still held
+
+``bool disk_hold(size_t which, uint32_t u_ino);``
+``void disk_let_go(size_t which, uint32_t u_ino);``
+    a regular file on ext4 held open, by its inode, as every open of one
+    does, and let go of as every last release of one does. false when
+    there was no memory to keep the count in, which is an open that
+    fails rather than a file that can vanish under it
 
 ``bool disk_rename(size_t which, const char *from, const char *to);``
     give a file another name, possibly in another directory.

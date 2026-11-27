@@ -204,6 +204,15 @@ bool ext4_symlink(struct ext4 *fs, const char *path, const char *target,
 bool ext4_unlink(struct ext4 *fs, const char *path);
 bool ext4_rmdir(struct ext4 *fs, const char *path);
 
+/*
+ * a file still open when its last name goes is not freed with the name:
+ * ext4_unlink_keep() takes the name and the link and leaves the file
+ * whole, at a link count of 0, and ext4_forget() frees it, by its inode,
+ * once nothing holds it any more. whoever opens files keeps the count
+ */
+bool ext4_unlink_keep(struct ext4 *fs, const char *path);
+bool ext4_forget(struct ext4 *fs, uint32_t u_ino);
+
 /* a name moves; the file does not. */
 bool ext4_rename(struct ext4 *fs, const char *from, const char *to);
 

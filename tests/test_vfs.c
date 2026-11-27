@@ -415,6 +415,16 @@ bool disk_unlink(size_t w, const char *path)
 {
     (void)path; last_mount = w; unlinks++; return disk_ready(w);
 }
+/* what an open of a file on the disk holds, counted, and its let go */
+static int s_i_holds, s_i_let_gos;
+bool disk_hold(size_t sz_which, uint32_t u_ino)
+{
+    (void)sz_which; (void)u_ino; s_i_holds++; return true;
+}
+void disk_let_go(size_t sz_which, uint32_t u_ino)
+{
+    (void)sz_which; (void)u_ino; s_i_let_gos++;
+}
 /* the things a filesystem with opinions can be told. */
 bool disk_lookup_nofollow(size_t which, const char *path,
                           struct disk_entry *out)
@@ -1089,13 +1099,19 @@ int main(void)
               && memcmp(arr_got, "ish\n", 4) == 0 && p_prog->u_pos == 0,
               "a program reads from where it is asked, in memory");
         file_put(p_prog);
+        int i_held = s_i_holds;
+        int i_gone = s_i_let_gos;
         struct file *p_notes = vfs_open("/mnt/notes.txt", &node)
                                ? vfs_open_file(&node, FILE_READ) : NULL;
+        CHECK(s_i_holds == i_held + 1 && s_i_let_gos == i_gone,
+              "a file on the disk is held while it is open");
         CHECK(p_notes != NULL
               && vfs_read_file(p_notes, 0, arr_got, 5) == 5
               && memcmp(arr_got, disk_notes, 5) == 0,
               "and one off the disk the same way");
         file_put(p_notes);
+        CHECK(s_i_let_gos == i_gone + 1,
+              "and let go of at its last release");
         struct file *p_dev = vfs_open("/dev/null", &node)
                              ? vfs_open_file(&node, FILE_READ) : NULL;
         CHECK(p_dev == NULL || !vfs_mappable(p_dev),

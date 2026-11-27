@@ -17,6 +17,7 @@
 #include <velvet/part.h>
 #include <velvet/boot.h>
 #include <velvet/kprintf.h>
+#include <velvet/kmalloc.h>
 #include <uapi/velvet/errno.h>
 
 /*
@@ -52,6 +53,36 @@ static struct mount s_none = { .part = -1 };
 static struct mount *at(size_t which)
 {
     return which < DISK_MOUNTS ? &mounts[which] : &s_none;
+}
+
+/*
+ * a file on an ext4 disk held open, by a descriptor or by the memory of
+ * a program mapped from it, and how many times. its last name can go
+ * while it is held, and then it is an orphan: still whole on the disk,
+ * at a link count of 0, read and written through whatever holds it, and
+ * freed when the last of those lets go rather than at the unlink, as a
+ * file in memory is. freed at the unlink, it was a file anything still
+ * holding it went on writing to, into blocks the disk no longer called
+ * its own, and into the next file to be given its inode. under the lock
+ */
+struct held {
+    struct held *p_next;
+    size_t sz_slot;
+    uint32_t u_ino;
+    uint32_t u_opens;
+    bool b_orphan;
+};
+
+static struct held *s_p_held;
+
+static struct held **held_at(size_t sz_slot, uint32_t u_ino)
+{
+    struct held **pp_at = &s_p_held;
+    while (*pp_at != NULL
+           && ((*pp_at)->sz_slot != sz_slot || (*pp_at)->u_ino != u_ino)) {
+        pp_at = &(*pp_at)->p_next;
+    }
+    return pp_at;
 }
 
 /* ext2 keeps seconds since 1970; fat keeps a broken-down date. */
@@ -741,10 +772,62 @@ bool disk_unlink(size_t which, const char *path)
         return false;
     }
     uint64_t flags = enter();
-    bool ok = (m->kind == DISK_EXT4) ? ext4_unlink(&m->ext, below(path))
-                                  : fat32_unlink(&m->fat, below(path));
+    bool ok;
+    if (m->kind == DISK_EXT4) {
+        struct ext4_file f;
+        struct held *p_held =
+            ext4_lookup_nofollow(&m->ext, below(path), &f)
+            ? *held_at(which, f.ino) : NULL;
+        ok = (p_held != NULL) ? ext4_unlink_keep(&m->ext, below(path))
+                              : ext4_unlink(&m->ext, below(path));
+        if (ok && p_held != NULL) {
+            p_held->b_orphan = true;
+        }
+    } else {
+        ok = fat32_unlink(&m->fat, below(path));
+    }
     leave(flags);
     return ok;
+}
+
+bool disk_hold(size_t sz_which, uint32_t u_ino)
+{
+    struct mount *p_mount = at(sz_which);
+    if (!p_mount->ready || p_mount->kind != DISK_EXT4) {
+        return true;
+    }
+    struct held *p_new = kmalloc(sizeof *p_new);
+    uint64_t u_flags = enter();
+    struct held **pp_at = held_at(sz_which, u_ino);
+    if (*pp_at == NULL && p_new != NULL) {
+        *p_new = (struct held){ .sz_slot = sz_which, .u_ino = u_ino };
+        *pp_at = p_new;
+        p_new = NULL;
+    }
+    bool b_held = *pp_at != NULL;
+    if (b_held) {
+        (*pp_at)->u_opens++;
+    }
+    leave(u_flags);
+    kfree(p_new);
+    return b_held;
+}
+
+void disk_let_go(size_t sz_which, uint32_t u_ino)
+{
+    struct mount *p_mount = at(sz_which);
+    struct held *p_gone = NULL;
+    uint64_t u_flags = enter();
+    struct held **pp_at = held_at(sz_which, u_ino);
+    if (*pp_at != NULL && --(*pp_at)->u_opens == 0) {
+        p_gone = *pp_at;
+        *pp_at = p_gone->p_next;
+        if (p_gone->b_orphan && p_mount->ready) {
+            ext4_forget(&p_mount->ext, u_ino);
+        }
+    }
+    leave(u_flags);
+    kfree(p_gone);
 }
 
 bool disk_rename(size_t which, const char *from, const char *to)
@@ -827,6 +910,25 @@ bool disk_sync(void)
     return ok;
 }
 
+
+/*
+ * the machine going down is the last close of every file on its disks.
+ * an orphan something still holds, because the program holding it has
+ * not been let go of yet, is freed with the rest of the disk rather than
+ * left whole at a link count of 0 for the next mount to find. under the
+ * lock
+ */
+static void forget_orphans(size_t sz_which)
+{
+    for (struct held *p_held = s_p_held; p_held != NULL;
+         p_held = p_held->p_next) {
+        if (p_held->sz_slot == sz_which && p_held->b_orphan) {
+            ext4_forget(&mounts[sz_which].ext, p_held->u_ino);
+            p_held->b_orphan = false;
+        }
+    }
+}
+
 /*
  * the disk is finished with: the last of what is in memory goes out,
  * and the log is closed behind it.
@@ -853,6 +955,7 @@ bool disk_unmount(void)
     for (size_t i = DISK_MOUNTS; i-- > 0;) {
         struct mount *m = &mounts[i];
         if (m->ready && m->kind == DISK_EXT4 && m->ext.journal.ready) {
+            forget_orphans(i);
             ok = ext4_stop_journal(&m->ext) && ok;
         }
     }

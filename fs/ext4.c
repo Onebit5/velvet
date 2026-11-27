@@ -2583,7 +2583,32 @@ bool ext4_mknod(struct ext4 *fs, const char *path, uint32_t mode,
 
 
 
-static bool drop_name(struct ext4 *fs, const char *path, bool want_dir)
+/*
+ * a file with no names left, its blocks and its inode given back. the
+ * inode is written once more first, with its time of deletion and no
+ * length, so a reader of the disk sees a file that was deleted rather
+ * than one that is still there with no name
+ */
+static bool free_file(struct ext4 *fs, uint32_t u_ino,
+                      uint8_t *arr_inode, bool b_is_dir)
+{
+    free_all_blocks(fs, arr_inode);
+    if (fs->clock != NULL) {
+        wr32(arr_inode + 20, fs->clock());     /* deleted at */
+    }
+    wr32(arr_inode + 4, 0);
+    write_inode(fs, u_ino, arr_inode);
+    return free_inode(fs, u_ino, b_is_dir);
+}
+
+/*
+ * the name, and the link it is, taken away. a file left with no names
+ * is freed here, unless b_keep says something still holds it open, in
+ * which case it stays whole, with a link count of 0, for ext4_forget()
+ * to free once nothing does
+ */
+static bool drop_name(struct ext4 *fs, const char *path, bool want_dir,
+                      bool b_keep)
 {
     if (!fs->mounted || fs->write == NULL) {
         return false;
@@ -2648,35 +2673,61 @@ static bool drop_name(struct ext4 *fs, const char *path, bool want_dir)
         write_inode(fs, dir_ino, dir_inode);
     }
 
-    if (links == 0) {
-        free_all_blocks(fs, inode);
-        if (fs->clock != NULL) {
-            wr32(inode + 20, fs->clock());     /* deleted at */
-        }
-        wr32(inode + 4, 0);
-        write_inode(fs, at.ino, inode);
-        return free_inode(fs, at.ino, is_dir);
+    if (links == 0 && !b_keep) {
+        return free_file(fs, at.ino, inode, is_dir);
     }
     return write_inode(fs, at.ino, inode);
 }
 
-static bool ext4_unlink_locked(struct ext4 *fs, const char *path)
+static bool ext4_unlink_locked(struct ext4 *fs, const char *path,
+                               bool b_keep)
 {
-    return drop_name(fs, path, false);
+    return drop_name(fs, path, false, b_keep);
 }
 
 /* one thing a caller asked for is one transaction, however many blocks it turns into. */
 bool ext4_unlink(struct ext4 *fs, const char *path)
 {
     jbd_begin(&fs->journal);
-    bool ok = ext4_unlink_locked(fs, path);
+    bool ok = ext4_unlink_locked(fs, path, false);
     jbd_commit(&fs->journal);
     return ok;
 }
 
+bool ext4_unlink_keep(struct ext4 *fs, const char *path)
+{
+    jbd_begin(&fs->journal);
+    bool b_ok = ext4_unlink_locked(fs, path, true);
+    jbd_commit(&fs->journal);
+    return b_ok;
+}
+
+/* a file that lost its last name while it was held, now nothing holds it */
+static bool ext4_forget_locked(struct ext4 *fs, uint32_t u_ino)
+{
+    uint8_t arr_inode[256];
+    if (!fs->mounted || fs->write == NULL
+        || !read_inode(fs, u_ino, arr_inode)) {
+        return false;
+    }
+    if (rd16(arr_inode + 26) != 0) {
+        return true;        /* a file with a name is not this one's to free */
+    }
+    return free_file(fs, u_ino, arr_inode,
+                     (rd16(arr_inode) & EXT4_S_IFMT) == EXT4_S_IFDIR);
+}
+
+bool ext4_forget(struct ext4 *fs, uint32_t u_ino)
+{
+    jbd_begin(&fs->journal);
+    bool b_ok = ext4_forget_locked(fs, u_ino);
+    jbd_commit(&fs->journal);
+    return b_ok;
+}
+
 static bool ext4_rmdir_locked(struct ext4 *fs, const char *path)
 {
-    return drop_name(fs, path, true);
+    return drop_name(fs, path, true, false);
 }
 
 /* one thing a caller asked for is one transaction, however many blocks it turns into. */

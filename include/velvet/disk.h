@@ -124,6 +124,16 @@ bool disk_rmdir(size_t which, const char *path);
 
 bool disk_unlink(size_t which, const char *path);
 
+/*
+ * a file on an ext4 disk held open, by its inode, and let go of. one
+ * unlinked while it is held keeps its blocks and its inode until the
+ * last let go, which frees them. false when there was no memory to keep
+ * the count in, which is an open that does not happen. a file on fat
+ * has no inode to keep, and nothing is kept for it
+ */
+bool disk_hold(size_t sz_which, uint32_t u_ino);
+void disk_let_go(size_t sz_which, uint32_t u_ino);
+
 bool disk_rename(size_t which, const char *from, const char *to);
 
 bool disk_chmod(size_t which, const char *path, uint32_t mode);
