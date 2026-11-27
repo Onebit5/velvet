@@ -62,6 +62,7 @@ struct check {
     uint32_t inode_size, first_ino, groups, gdt_block, desc_size;
     uint32_t reserved_gdt;      /* blocks the table may one day grow into */
     uint32_t incompat, ro_compat;
+    uint32_t u_last_orphan;       /* the newest file on the list of orphans */
 
     /* every buffer this needs lives here rather than on the stack, and that is not style. */
     uint8_t  *block_seen;       /* a bit per block: somebody claims it */
@@ -205,6 +206,7 @@ static bool read_super(struct check *c)
     c->first_ino = rd32(sb + 76) >= 1 ? rd32(sb + 84) : 11;
     c->incompat = rd32(sb + 76) >= 1 ? rd32(sb + 96) : 0;
     c->ro_compat = rd32(sb + 76) >= 1 ? rd32(sb + 100) : 0;
+    c->u_last_orphan = rd32(sb + 232);
 
     c->desc_size = GD_SIZE_BASE;
     if (c->incompat & EXT4_INCOMPAT_64BIT) {
@@ -699,6 +701,32 @@ static void check_block_bitmaps(struct check *c)
 }
 
 /*
+ * the files on the disk's list of orphans: whole, with no name and no
+ * links, which a mount frees, since they were held by a machine that
+ * stopped. each is reached by the list rather than by a name, and the
+ * list claims its blocks. the superblock names the first, and each one
+ * the next, where an inode keeps its time of deletion. a list that names
+ * a free inode, or one a name reaches, or one with links, or goes round,
+ * is not a list, and the rest of it is not followed
+ */
+static void walk_orphans(struct check *c)
+{
+    uint32_t u_ino = c->u_last_orphan;
+    for (uint32_t u_seen = 0; u_ino != 0; u_seen++) {
+        uint8_t inode[256];
+        if (u_seen == c->inodes_count || u_ino > c->inodes_count
+            || !inode_in_use(c, u_ino) || bit_get(c->inode_seen, u_ino - 1)
+            || !read_inode(c, u_ino, inode) || rd16(inode + 26) != 0) {
+            found(c, FSCK_ORPHAN_LIST);
+            return;
+        }
+        bit_set(c->inode_seen, u_ino - 1);
+        claim_blocks_of(c, u_ino, inode);
+        u_ino = rd32(inode + 20);
+    }
+}
+
+/*
  * the inode bitmaps and the link counts together, since both are about
  * a name pointing at an inode and the walk counted both at once
  */
@@ -973,6 +1001,7 @@ bool fsck_run(fsck_io read, fsck_out write, void *ctx,
         c.walked++;
         walk_dir(&c, ino, parent);
     }
+    walk_orphans(&c);
 
     check_block_bitmaps(&c);
     check_inodes(&c);
@@ -995,6 +1024,7 @@ const char *fsck_problem_name(enum fsck_problem which)
     case FSCK_DIR_BAD_RECORD: return "a directory record that walks off its block";
     case FSCK_EXTENT_BAD:     return "an extent tree that does not parse";
     case FSCK_COUNTS_WRONG:   return "a free count that is not the true one";
+    case FSCK_ORPHAN_LIST:    return "a list of orphans that is not one";
     default:                  return NULL;
     }
 }

@@ -34,6 +34,7 @@ enum fsck_problem {
     FSCK_DIR_BAD_RECORD,    /* a record whose length walks off the block */
     FSCK_EXTENT_BAD,        /* a tree that does not parse */
     FSCK_COUNTS_WRONG,      /* a free count that is not the true one */
+    FSCK_ORPHAN_LIST,       /* the list of files with no name is not one */
     FSCK_PROBLEMS
 };
 

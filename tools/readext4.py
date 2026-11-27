@@ -165,6 +165,8 @@ class Ext2:
         self.compat = struct.unpack_from("<I", sb, 92)[0] if self.rev else 0
         self.journal_ino = (struct.unpack_from("<I", sb, 224)[0]
                             if self.rev else 0)
+        # the newest file on the list of orphans, s_last_orphan
+        self.last_orphan = struct.unpack_from("<I", sb, 232)[0]
         self.label = sb[120:136].split(b"\0")[0].decode(errors="replace")
 
         self.groups = (self.blocks_count - self.first_data_block
@@ -533,6 +535,25 @@ def check(fs, verbose):
             pass
 
     walk(2, "/", 2)
+
+    # the files on the list of orphans: whole, with no name and no links,
+    # held by a machine that stopped and freed by the next mount. the
+    # superblock names the first and each the next, in the field an
+    # inode keeps its time of deletion in. each is reached by the list,
+    # not by a name, and has to be in use, with no links, and named by
+    # nothing else; a list that is not that, or goes round, is a problem
+    ino, steps = fs.last_orphan, 0
+    while ino != 0:
+        steps += 1
+        if (steps > fs.inodes_count or ino > fs.inodes_count
+                or not fs.inode_in_use(ino) or ino in seen_inodes
+                or fs.inode(ino)["links"] != 0):
+            problems.append(f"the list of orphans names inode {ino}, which "
+                            f"is not one")
+            break
+        d = fs.inode(ino)
+        walk(ino, f"<orphan {ino}>", None)
+        ino = struct.unpack_from("<I", d["raw"], 20)[0]
 
     # the counts everything else is allowed to trust
     free = sum(1 for b in range(fs.first_data_block, fs.blocks_count)
