@@ -714,11 +714,19 @@ int64_t fat32_read(struct fat32 *fs, const struct fat32_file *f,
 
 
 
-/* go back to the record this file came from and correct it */
+/*
+ * go back to the record this file came from and correct it. a file whose
+ * name has gone while something still held it has no record any more,
+ * and the place its record was may be another file's by now: there is
+ * nothing to correct, and nothing there to touch
+ */
 static bool update_entry(struct fat32 *fs, const struct fat32_file *f)
 {
-    if (f->entry_sector == 0 || fs->write == NULL) {
+    if (fs->write == NULL) {
         return false;
+    }
+    if (f->entry_sector == 0) {
+        return true;
     }
     if (!read_sector(fs, f->entry_sector, fs->scratch)) {
         return false;
@@ -1562,41 +1570,43 @@ bool fat32_rmdir(struct fat32 *fs, const char *path)
     return strike_out(fs, &d);
 }
 
+/* a file whose name an unlink may take, found by it */
+static bool unlinkable(struct fat32 *fs, const char *path,
+                       struct fat32_file *p_file)
+{
+    if (!fs->mounted || fs->write == NULL
+        || !fat32_lookup(fs, path, p_file)) {
+        return false;
+    }
+    /* rmdir is a different question, asked differently */
+    return !p_file->is_dir && p_file->entry_sector != 0
+           && (p_file->attr & FAT32_ATTR_READ_ONLY) == 0;
+}
+
+/*
+ * the name goes before the clusters do. stop between the two and the
+ * disk holds clusters nothing names, a leak a checker can find; the other
+ * way round, which this did, left a name pointing at clusters the table
+ * called free, for the next file to grow to take, and two files owned
+ * the same data. nothing on a fat volume can be counted back from the
+ * table, so unlike an ext4 link count there is no number left to repair
+ */
 bool fat32_unlink(struct fat32 *fs, const char *path)
 {
-    if (!fs->mounted || fs->write == NULL) {
-        return false;
-    }
-
     struct fat32_file f;
-    if (!fat32_lookup(fs, path, &f)) {
-        return false;
-    }
-    if (f.is_dir) {
-        return false;       /* rmdir is a different question, asked differently */
-    }
-    if (f.entry_sector == 0) {
-        return false;
-    }
-    if (f.attr & FAT32_ATTR_READ_ONLY) {
-        return false;
-    }
+    return unlinkable(fs, path, &f) && strike_out(fs, &f)
+           && free_chain(fs, f.first_cluster);
+}
 
-    /*
-     * FIXME: the chain goes before the name does, and that is the wrong
-     * way round. stop between these two lines and the disk holds a live
-     * directory entry pointing at clusters the table now says are free,
-     * so the next allocation takes them and two files own the same data.
-     * nothing on a fat volume can be counted back from the table, so
-     * unlike an ext4 link count there is no number left behind to repair.
-     * ext4_unlink does this the other way and says why: the name goes
-     * first, and the worst an interruption leaves is a leak, which a
-     * checker can find. strike the entry out first, then free.
-     */
-    if (!free_chain(fs, f.first_cluster)) {
-        return false;
-    }
-    return strike_out(fs, &f);
+bool fat32_unlink_keep(struct fat32 *fs, const char *path)
+{
+    struct fat32_file f;
+    return unlinkable(fs, path, &f) && strike_out(fs, &f);
+}
+
+bool fat32_free_chain(struct fat32 *fs, uint32_t u_cluster)
+{
+    return fs->mounted && fs->write != NULL && free_chain(fs, u_cluster);
 }
 
 bool fat32_rename(struct fat32 *fs, const char *from, const char *to)

@@ -417,13 +417,14 @@ bool disk_unlink(size_t w, const char *path)
 }
 /* what an open of a file on the disk holds, counted, and its let go */
 static int s_i_holds, s_i_let_gos;
-bool disk_hold(size_t sz_which, uint32_t u_ino)
+bool disk_hold(size_t sz_which, const struct disk_entry *p_entry,
+               uint32_t *p_hold)
 {
-    (void)sz_which; (void)u_ino; s_i_holds++; return true;
+    (void)sz_which; *p_hold = p_entry->ino + 1; s_i_holds++; return true;
 }
-void disk_let_go(size_t sz_which, uint32_t u_ino)
+void disk_let_go(size_t sz_which, uint32_t u_hold)
 {
-    (void)sz_which; (void)u_ino; s_i_let_gos++;
+    (void)sz_which; (void)u_hold; s_i_let_gos++;
 }
 /* the things a filesystem with opinions can be told. */
 bool disk_lookup_nofollow(size_t which, const char *path,

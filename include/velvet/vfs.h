@@ -49,6 +49,7 @@ struct vfs_file {
     uint32_t uid, gid;
     bool     is_symlink;
     uint32_t u_ino;         /* the inode, where a filesystem has them */
+    uint32_t u_hold;        /* what an open holds the file by, see hold */
     uint32_t u_type;        /* S_IFCHR and the rest, where a node has one */
     uint32_t u_rdev;        /* a device node's number, major << 8 | minor */
 

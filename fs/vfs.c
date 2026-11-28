@@ -554,8 +554,8 @@ struct store_ops {
      * a regular file held open and let go of, by its inode: a file
      * unlinked while it is held stays whole until the last let go
      */
-    bool (*hold)(size_t sz_which, uint32_t u_ino);
-    void (*let_go)(size_t sz_which, uint32_t u_ino);
+    bool (*hold)(size_t sz_which, struct vfs_file *p_node);
+    void (*let_go)(size_t sz_which, uint32_t u_hold);
 };
 
 static bool disk_create_node(size_t which, const char *path, uint32_t u_mode,
@@ -606,23 +606,35 @@ static bool ramfs_mknod_node(size_t sz_fs, const char *str_path,
                       NULL);
 }
 
-static bool ramfs_hold_node(size_t sz_fs, uint32_t u_ino)
+static bool disk_hold_node(size_t sz_which, struct vfs_file *p_node)
+{
+    struct disk_entry key;
+    memset(&key, 0, sizeof key);
+    key.ino = p_node->u_ino;
+    key.entry_sector = p_node->entry_sector;
+    key.entry_offset = p_node->entry_offset;
+    return disk_hold(sz_which, &key, &p_node->u_hold);
+}
+
+/* a file in memory is held by its node's number, which nothing reuses */
+static bool ramfs_hold_node(size_t sz_fs, struct vfs_file *p_node)
 {
     (void)sz_fs;
-    ramfs_hold(u_ino);
+    ramfs_hold(p_node->u_ino);
+    p_node->u_hold = p_node->u_ino;
     return true;
 }
 
-static void ramfs_let_go_node(size_t sz_fs, uint32_t u_ino)
+static void ramfs_let_go_node(size_t sz_fs, uint32_t u_hold)
 {
     (void)sz_fs;
-    ramfs_let_go(u_ino);
+    ramfs_let_go(u_hold);
 }
 
 static const struct store_ops s_disk_ops = {
     disk_create_node, disk_mkdir, disk_rmdir, disk_unlink, disk_rename,
     disk_chmod, disk_chown, disk_symlink, disk_readlink, disk_mknod,
-    disk_hold, disk_let_go,
+    disk_hold_node, disk_let_go,
 };
 
 static const struct store_ops s_ramfs_ops = {
@@ -648,17 +660,17 @@ static const struct store_ops *store_of(const struct vfs_file *p_node)
  * a regular file held while it is open, by what keeps its names. what
  * keeps none has no unlink to outlive, and nothing to hold
  */
-static bool hold(const struct vfs_file *p_node)
+static bool hold(struct vfs_file *p_node)
 {
     const struct store_ops *p_ops = store_of(p_node);
-    return p_ops == NULL || p_ops->hold(p_node->mount, p_node->u_ino);
+    return p_ops == NULL || p_ops->hold(p_node->mount, p_node);
 }
 
 static void let_go(const struct vfs_file *p_node)
 {
     const struct store_ops *p_ops = store_of(p_node);
     if (p_ops != NULL) {
-        p_ops->let_go(p_node->mount, p_node->u_ino);
+        p_ops->let_go(p_node->mount, p_node->u_hold);
     }
 }
 
@@ -919,6 +931,7 @@ int64_t vfs_write_store(struct vfs_file *f, uint64_t offset,
     e.is_dir = false;
     e.entry_sector = f->entry_sector;
     e.entry_offset = f->entry_offset;
+    e.u_hold = f->u_hold;
 
     int64_t n = disk_write_at(f->mount, &e, offset, buf, len);
     if (n > 0) {
@@ -974,6 +987,7 @@ static bool truncate_store(struct vfs_file *p_node, uint64_t u_size)
     entry.cluster = p_node->cluster;
     entry.entry_sector = p_node->entry_sector;
     entry.entry_offset = p_node->entry_offset;
+    entry.u_hold = p_node->u_hold;
     if (!disk_truncate(p_node->mount, &entry, u_size)) {
         return false;
     }
@@ -1560,15 +1574,16 @@ struct file *vfs_open_file(const struct vfs_file *p_node, uint32_t u_mode)
         }
         return p_dir;
     }
-    if (!hold(p_node)) {
+    struct vfs_file node = *p_node;
+    if (!hold(&node)) {
         return NULL;
     }
     struct file *p_file = file_alloc(&node_ops, u_mode, FILE_TYPE_REGULAR);
     if (p_file == NULL) {
-        let_go(p_node);
+        let_go(&node);
         return NULL;
     }
-    p_file->node = *p_node;
+    p_file->node = node;
     opened(p_node, 1);
     return p_file;
 }

@@ -516,6 +516,54 @@ int main(int argc, char **argv)
     CHECK(used_after == used_before, "and gives every one of them back");
 
     /*
+     * a file whose name goes while something holds it keeps its chain:
+     * read and written with no record to go back to, through the same
+     * slot another file is then named in, and that file untouched, until
+     * the chain is given back
+     */
+    {
+        struct fat32_file held, named;
+        char put[3000], got[3000];
+        memset(put, 'h', sizeof put);
+        uint32_t u_used_none, u_used_held;
+        fat32_usage(&fs, &u_used_none, &total_ignored);
+        CHECK(fat32_create(&fs, "held.bin", &held)
+              && fat32_write(&fs, &held, 0, put, sizeof put)
+                 == (int64_t)sizeof put,
+              "a file that spans clusters is written");
+        uint64_t u_was_sector = held.entry_sector;
+        uint32_t u_was_offset = held.entry_offset;
+        CHECK(fat32_unlink_keep(&fs, "held.bin")
+              && !fat32_lookup(&fs, "held.bin", &f),
+              "and loses its name while it is held");
+        fat32_usage(&fs, &u_used_held, &total_ignored);
+        CHECK(u_used_held > u_used_none, "and keeps its clusters");
+        CHECK(fat32_create(&fs, "named.bin", &named)
+              && fat32_write(&fs, &named, 0, "named", 5) == 5
+              && named.entry_sector == u_was_sector
+              && named.entry_offset == u_was_offset,
+              "the next file is made, in the slot the name was in");
+        held.entry_sector = 0;
+        held.entry_offset = 0;
+        memset(put, 'H', 10);
+        CHECK(fat32_write(&fs, &held, 0, put, 10) == 10
+              && fat32_read(&fs, &held, 0, got, sizeof put)
+                 == (int64_t)sizeof put
+              && memcmp(got, put, sizeof put) == 0,
+              "the held one is written and read with no record to go to");
+        CHECK(fat32_lookup(&fs, "named.bin", &f) && f.size == 5
+              && fat32_read(&fs, &f, 0, got, 5) == 5
+              && memcmp(got, "named", 5) == 0,
+              "and the file named in its slot is as it was made");
+        CHECK(fat32_free_chain(&fs, held.first_cluster)
+              && fat32_unlink(&fs, "named.bin"),
+              "the held one's chain is given back");
+        uint32_t u_used_gone;
+        fat32_usage(&fs, &u_used_gone, &total_ignored);
+        CHECK(u_used_gone == u_used_none, "and every cluster it had is free");
+    }
+
+    /*
      * a long name is several entries, and all of them have to go,
      * leaving the run behind would leave a name pointing at nothing
      */

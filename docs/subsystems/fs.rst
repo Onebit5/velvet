@@ -733,25 +733,41 @@ where each hangs in the namespace is the namespace's to say.
     directories, made and unmade. the same 8.3 rule as disk_create
 
 ``bool disk_unlink(size_t which, const char *path);``
-    remove a file's name. on ext4, a file held open keeps its blocks and
-    its inode, an orphan read and written through whatever holds it,
-    until the last let go frees it; one held by nothing is freed at once.
-    freed at the unlink while it was open, it was a file a descriptor or
-    a mapping went on writing into blocks the disk no longer counted as
-    used, and into the next file given its inode. an orphan goes on the
-    superblock's list of orphans, so a machine that stops before the last
-    let go leaves it there, and the next mount frees it once the log is
-    replayed; the machine going down cleanly frees every orphan still
-    held. on fat the clusters go at once, open or not, which is that bug
-    in fat's half: fat has no inode to keep a count against, and nothing
-    keeps one yet
+    remove a file's name. a file held open keeps what it has on the
+    disk, an orphan read and written through whatever holds it, until the
+    last let go frees it; one held by nothing is freed at once. freed at
+    the unlink while it was open, it was a file a descriptor or a mapping
+    went on writing into space the disk no longer counted as used, and
+    into the next file given what it had.
 
-``bool disk_hold(size_t which, uint32_t u_ino);``
-``void disk_let_go(size_t which, uint32_t u_ino);``
-    a regular file on ext4 held open, by its inode, as every open of one
-    does, and let go of as every last release of one does. false when
-    there was no memory to keep the count in, which is an open that
-    fails rather than a file that can vanish under it
+    on ext4 an orphan keeps its blocks and its inode, at a link count of
+    0, and goes on the superblock's list of orphans, so a machine that
+    stops before the last let go leaves it there, and the next mount
+    frees it once the log is replayed. on fat it keeps its chain, and
+    its name's record is struck out: the place the record was is the
+    next file's to be named in, so the orphan is written with no record
+    to go back to, and its chain is followed from the first cluster its
+    hold keeps. fat keeps no list, so a machine that stops with a fat
+    orphan held leaves its chain as clusters nothing names, which is as
+    much as the format can say. the machine going down cleanly frees
+    every orphan still held, on either
+
+``bool disk_hold(size_t which, const struct disk_entry *e, uint32_t *p_hold);``
+``void disk_let_go(size_t which, uint32_t u_hold);``
+    a regular file held open, as every open of one does, and let go of
+    as every last release of one does. the hold is by a number the open
+    keeps: the inode on ext4, and on fat, which has no inodes, a number
+    the hold gives the file, which every open of it is given while it has
+    its name, and which goes on naming it after. a write or a truncate
+    through an open of a fat file corrects its record where the hold
+    says the record is, which a rename moves, rather than where the open
+    found it. false when there was no memory to keep the count in, which
+    is an open that fails rather than a file that can vanish under it.
+
+    every open of a fat file still keeps a copy of its length and its
+    first cluster of its own, so two opens writing the same file each
+    see what they wrote and not the other's: an orphan's first cluster
+    is the hold's, and nothing else is shared yet
 
 ``bool disk_rename(size_t which, const char *from, const char *to);``
     give a file another name, possibly in another directory.
@@ -875,7 +891,17 @@ disk at all.
     remove an empty one. a directory with anything in it is refused, unlinking a tree is a different operation and should look like one
 
 ``bool fat32_unlink(struct fat32 *fs, const char *path);``
-    remove a file. the clusters go back, the entry is struck out, and the long-name entries in front of it go too
+    remove a file. the entry is struck out, and the long-name entries in
+    front of it go too, and then the clusters go back: a stop between the
+    two leaves clusters nothing names, rather than a name on clusters the
+    table calls free
+
+``bool fat32_unlink_keep(struct fat32 *fs, const char *path);``
+``bool fat32_free_chain(struct fat32 *fs, uint32_t cluster);``
+    the name struck out and the chain kept, for a file something still
+    holds, and the chain given back from its first cluster once nothing
+    does. a file with no record, its entry_sector 0, is written and cut
+    with nothing to go back and correct
 
 ``bool fat32_truncate(struct fat32 *fs, struct fat32_file *f, uint64_t u_size);``
     a file made any length: zeroes written past the old end, since fat has no holes and a free cluster still holds what it held, and the chain ended and the rest freed short of it

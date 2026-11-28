@@ -63,6 +63,7 @@ struct disk_entry {
     uint32_t uid, gid;
     bool     is_symlink;
     uint32_t ino;               /* the identity. 0 where there is none */
+    uint32_t u_hold;            /* what an open of it holds it by */
     uint32_t u_type;            /* the type bits, where an inode has them */
     uint32_t u_rdev;            /* a device's number, major << 8 | minor */
 };
@@ -125,14 +126,19 @@ bool disk_rmdir(size_t which, const char *path);
 bool disk_unlink(size_t which, const char *path);
 
 /*
- * a file on an ext4 disk held open, by its inode, and let go of. one
- * unlinked while it is held keeps its blocks and its inode until the
- * last let go, which frees them. false when there was no memory to keep
- * the count in, which is an open that does not happen. a file on fat
- * has no inode to keep, and nothing is kept for it
+ * a regular file held open, and let go of. one unlinked while it is held
+ * keeps what it has on the disk until the last let go, which frees it,
+ * and is read and written through what holds it. the hold is by
+ * *p_hold: the inode on ext4, and on fat, which has no inodes, a number
+ * the hold gives the file, which every open of it while it has its name
+ * is given, and which goes on naming it after, when its name's place on
+ * the disk may be another file's. 0 for a file nothing is kept for.
+ * false when there was no memory to keep the count in, which is an open
+ * that fails rather than a file that can vanish under it
  */
-bool disk_hold(size_t sz_which, uint32_t u_ino);
-void disk_let_go(size_t sz_which, uint32_t u_ino);
+bool disk_hold(size_t sz_which, const struct disk_entry *p_entry,
+               uint32_t *p_hold);
+void disk_let_go(size_t sz_which, uint32_t u_hold);
 
 bool disk_rename(size_t which, const char *from, const char *to);
 

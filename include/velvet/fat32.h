@@ -114,6 +114,17 @@ bool fat32_rmdir(struct fat32 *fs, const char *path);
 bool fat32_unlink(struct fat32 *fs, const char *path);
 
 /*
+ * a file still open when its name goes keeps its clusters: the name is
+ * struck out and the chain left as it is, read and written through
+ * whatever holds it with no record to go back to, and given back by
+ * fat32_free_chain() from its first cluster once nothing holds it. fat
+ * keeps no list of such files, so a machine that stops with one held
+ * leaves its chain as clusters nothing names, which a checker can find
+ */
+bool fat32_unlink_keep(struct fat32 *fs, const char *path);
+bool fat32_free_chain(struct fat32 *fs, uint32_t u_cluster);
+
+/*
  * rename, or move. within one directory it rewrites eleven bytes; across
  * directories it writes a new entry pointing at the same clusters and
  * strikes out the old one, no data is copied either way, because the
