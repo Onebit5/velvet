@@ -250,7 +250,8 @@ SELFTEST_BINS := $(addprefix $(BINDIR)/selftests/,$(SELFTESTS))
 # the tests of what only root may do. each goes on the medium so that only
 # root may run it, which is how /init knows to run it as root rather than
 # as its guest; every other test anyone may run
-SELFTEST_ROOT := fs/blockdev fs/fsck fs/mknod fs/mount fs/root net/dhcp
+SELFTEST_ROOT := fs/blockdev fs/fatorphan fs/fsck fs/mknod fs/mount fs/root \
+                 net/dhcp
 
 # the tests written to say the same on any kernel with the interface
 # this one has: threads, futexes, posix_spawn, what a process has had of
