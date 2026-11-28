@@ -23,10 +23,10 @@ starts from the same disk.
 the machine going down is checked too, as results after the tests'
 own: that it powered itself off, with the kernel saying so and without
 a panic, and then, from here, that every ext4 filesystem on the copy of
-the disk was unmounted, by its superblock, and is clean by the --fsck
-checker and by readext4.py, neither of which shares a line with the
-driver. a mount, a journal or an unmount that left anything behind
-shows there and nowhere else.
+the disk was unmounted with no orphans left, by its superblock, and is
+clean by the --fsck checker and by readext4.py, neither of which shares
+a line with the driver. a mount, a journal or an unmount that left
+anything behind shows there and nowhere else.
 
   usage: run_kselftest.py [--timeout SECONDS] [--disk DISK] [--fsck FSCK]
                           KERNEL ARCHIVE TEST...
@@ -60,6 +60,9 @@ SECTOR = 512
 # that and its incompatible features 96
 EXT4_MAGIC_AT = 1024 + 56
 EXT4_INCOMPAT_AT = 1024 + 96
+# and the newest of the files with no name that something held, which
+# a shutdown frees every one of, so after one the list is empty
+EXT4_LAST_ORPHAN_AT = 1024 + 232
 EXT4_MAGIC = b"\x53\xef"
 # the incompatible feature that says the journal is to be replayed. a
 # mount sets it and an unmount clears it, so a filesystem that powered
@@ -211,10 +214,15 @@ def unclean(disk, first, size, checker):
         out.write(f.read(size))
         f.seek(first + EXT4_INCOMPAT_AT)
         incompat, = struct.unpack("<I", f.read(4))
+        f.seek(first + EXT4_LAST_ORPHAN_AT)
+        orphan, = struct.unpack("<I", f.read(4))
     said = ""
     if incompat & EXT4_RECOVER:
         said = ("its superblock still asks for the journal to be replayed: "
                 "it was never unmounted")
+    elif orphan != 0:
+        said = ("its superblock still lists a file with no name, inode %d: "
+                "the shutdown left it held" % orphan)
     for cmd in ([checker, "-n", part], [sys.executable, READEXT4, part]):
         if said:
             break

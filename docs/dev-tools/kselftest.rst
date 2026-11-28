@@ -72,7 +72,8 @@ and no panic, within 60 seconds. a reset ends qemu too, and does not
 get as far as that line. then, with the machine down, every ext4
 filesystem on its copy of the disk is checked from the build machine:
 its superblock no longer asks for its journal to be replayed, which a
-mount sets and only an unmount clears, and ``fsckext4`` and
+mount sets and only an unmount clears, nor lists a file with no name
+that something held, which a clean shutdown frees, and ``fsckext4`` and
 ``tools/readext4.py``, which share no line with the driver, find
 nothing wrong with it. a shutdown that left a filesystem mounted, or
 anything half written, shows there and nowhere else.
