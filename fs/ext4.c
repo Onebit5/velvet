@@ -17,6 +17,17 @@
  */
 
 #define SB_OFFSET       1024
+
+/*
+ * the orphans: files whose last name went while something held them,
+ * still whole on the disk. the superblock names the newest, and each
+ * names the next in the field an inode keeps its time of deletion in,
+ * which an orphan has no use for yet, so a machine that stops with any
+ * of them held leaves a list the next mount frees
+ */
+#define SB_LAST_ORPHAN      232
+#define INODE_NEXT_ORPHAN   20
+
 #define SB_MAGIC        0xef53
 
 /*
@@ -209,7 +220,27 @@ static bool flush_super(struct ext4 *fs)
     uint8_t *sb = fs->scratch + (SB_OFFSET % fs->block_size);
     wr32(sb + 12, fs->free_blocks);
     wr32(sb + 16, fs->free_inodes);
+    wr32(sb + SB_LAST_ORPHAN, fs->u_last_orphan);
     return write_block(fs, block, fs->scratch);
+}
+
+/*
+ * what the superblock says that changes, read again once the log has
+ * been replayed. it was read before the replay, and the replay may have
+ * put back a newer superblock: counts and an orphan list from before it,
+ * written out by the next change, would undo what the replay recovered
+ */
+static bool reread_super(struct ext4 *fs)
+{
+    uint32_t u_block = SB_OFFSET / fs->block_size;
+    if (!read_block(fs, u_block, fs->scratch)) {
+        return false;
+    }
+    const uint8_t *sb = fs->scratch + (SB_OFFSET % fs->block_size);
+    fs->free_blocks = rd32(sb + 12);
+    fs->free_inodes = rd32(sb + 16);
+    fs->u_last_orphan = rd32(sb + SB_LAST_ORPHAN);
+    return true;
 }
 
 bool ext4_mount(struct ext4 *fs, ext4_io read, ext4_out write, void *ctx)
@@ -239,6 +270,7 @@ bool ext4_mount(struct ext4 *fs, ext4_io read, ext4_out write, void *ctx)
     fs->blocks_count = rd32(sb + 4);
     fs->free_blocks = rd32(sb + 12);
     fs->free_inodes = rd32(sb + 16);
+    fs->u_last_orphan = rd32(sb + SB_LAST_ORPHAN);
     fs->first_data_block = rd32(sb + 20);
     fs->blocks_per_group = rd32(sb + 32);
     fs->inodes_per_group = rd32(sb + 40);
@@ -425,7 +457,7 @@ bool ext4_start_journal(struct ext4 *fs)
      * exactly as read-only as it was
      */
     fs->write = fs->pending_write;
-    if (!jbd_mount(&fs->journal, fs)) {
+    if (!jbd_mount(&fs->journal, fs) || !reread_super(fs)) {
         fs->write = NULL;
         return false;
     }
@@ -2584,6 +2616,55 @@ bool ext4_mknod(struct ext4 *fs, const char *path, uint32_t mode,
 
 
 /*
+ * a file whose last name has gone, onto the head of the orphan list:
+ * it names the old head, and the superblock names it. the caller
+ * writes the inode
+ */
+static bool orphan_add(struct ext4 *fs, uint32_t u_ino, uint8_t *arr_inode)
+{
+    wr32(arr_inode + INODE_NEXT_ORPHAN, fs->u_last_orphan);
+    fs->u_last_orphan = u_ino;
+    return flush_super(fs);
+}
+
+/*
+ * and off it again, wherever it is on it: the one before it, or the
+ * superblock, made to name the one after it. a file not on the list is
+ * nothing to take off, and a list longer than there are inodes is one
+ * that goes round, which is the end of looking
+ */
+static bool orphan_remove(struct ext4 *fs, uint32_t u_ino)
+{
+    uint8_t arr_inode[256];
+    uint32_t u_before = 0;
+    uint32_t u_at = fs->u_last_orphan;
+    for (uint32_t u_seen = 0; u_at != 0 && u_at != u_ino
+                              && u_seen < fs->inodes_count; u_seen++) {
+        if (!read_inode(fs, u_at, arr_inode)) {
+            return false;
+        }
+        u_before = u_at;
+        u_at = rd32(arr_inode + INODE_NEXT_ORPHAN);
+    }
+    if (u_at != u_ino) {
+        return true;
+    }
+    if (!read_inode(fs, u_ino, arr_inode)) {
+        return false;
+    }
+    uint32_t u_next = rd32(arr_inode + INODE_NEXT_ORPHAN);
+    if (u_before == 0) {
+        fs->u_last_orphan = u_next;
+        return flush_super(fs);
+    }
+    if (!read_inode(fs, u_before, arr_inode)) {
+        return false;
+    }
+    wr32(arr_inode + INODE_NEXT_ORPHAN, u_next);
+    return write_inode(fs, u_before, arr_inode);
+}
+
+/*
  * a file with no names left, its blocks and its inode given back. the
  * inode is written once more first, with its time of deletion and no
  * length, so a reader of the disk sees a file that was deleted rather
@@ -2676,6 +2757,9 @@ static bool drop_name(struct ext4 *fs, const char *path, bool want_dir,
     if (links == 0 && !b_keep) {
         return free_file(fs, at.ino, inode, is_dir);
     }
+    if (links == 0 && !orphan_add(fs, at.ino, inode)) {
+        return false;
+    }
     return write_inode(fs, at.ino, inode);
 }
 
@@ -2713,8 +2797,9 @@ static bool ext4_forget_locked(struct ext4 *fs, uint32_t u_ino)
     if (rd16(arr_inode + 26) != 0) {
         return true;        /* a file with a name is not this one's to free */
     }
-    return free_file(fs, u_ino, arr_inode,
-                     (rd16(arr_inode) & EXT4_S_IFMT) == EXT4_S_IFDIR);
+    return orphan_remove(fs, u_ino)
+           && free_file(fs, u_ino, arr_inode,
+                        (rd16(arr_inode) & EXT4_S_IFMT) == EXT4_S_IFDIR);
 }
 
 bool ext4_forget(struct ext4 *fs, uint32_t u_ino)
@@ -2723,6 +2808,48 @@ bool ext4_forget(struct ext4 *fs, uint32_t u_ino)
     bool b_ok = ext4_forget_locked(fs, u_ino);
     jbd_commit(&fs->journal);
     return b_ok;
+}
+
+/*
+ * the head of the list off it and freed, one transaction for each, so a
+ * long list is not one transaction too big for the log. a file on the
+ * list that has a name again is only taken off it
+ */
+static bool free_first_orphan(struct ext4 *fs)
+{
+    uint8_t arr_inode[256];
+    uint32_t u_ino = fs->u_last_orphan;
+    if (!read_inode(fs, u_ino, arr_inode)) {
+        return false;
+    }
+    fs->u_last_orphan = rd32(arr_inode + INODE_NEXT_ORPHAN);
+    if (!flush_super(fs)) {
+        return false;
+    }
+    return rd16(arr_inode + 26) != 0
+           || free_file(fs, u_ino, arr_inode,
+                        (rd16(arr_inode) & EXT4_S_IFMT) == EXT4_S_IFDIR);
+}
+
+int64_t ext4_free_orphans(struct ext4 *fs)
+{
+    if (!fs->mounted || fs->write == NULL) {
+        return 0;
+    }
+    int64_t i_freed = 0;
+    for (uint32_t u_seen = 0; fs->u_last_orphan != 0; u_seen++) {
+        if (u_seen == fs->inodes_count) {
+            return -1;      /* a list that goes round */
+        }
+        jbd_begin(&fs->journal);
+        bool b_ok = free_first_orphan(fs);
+        jbd_commit(&fs->journal);
+        if (!b_ok) {
+            return -1;
+        }
+        i_freed++;
+    }
+    return i_freed;
 }
 
 static bool ext4_rmdir_locked(struct ext4 *fs, const char *path)

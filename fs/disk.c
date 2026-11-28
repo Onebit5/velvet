@@ -249,6 +249,20 @@ static bool try_mount(struct mount *m, unsigned drive, uint64_t first,
         ext4_set_sync(&m->ext, ext_sync);
         ext4_start_journal(&m->ext);
 
+        /*
+         * then free what a machine that stopped left on its list of
+         * files with no name, which nothing holds any more: that machine
+         * held them, and it is gone
+         */
+        int64_t i_freed = ext4_free_orphans(&m->ext);
+        if (i_freed > 0) {
+            kprintf("mount      : %lld files the last machine still held "
+                    "with no name are freed now\n", (long long)i_freed);
+        } else if (i_freed < 0) {
+            kprintf("mount      : the list of files with no name could not "
+                    "be read to its end\n");
+        }
+
         m->kind = DISK_EXT4;
         m->ready = true;
         m->part = part;

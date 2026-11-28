@@ -649,6 +649,14 @@ does not understand it refuses to write rather than guessing at.
     a file kept that way, freed by its inode once nothing holds it: its
     blocks and its inode given back. a file that has a name is left alone
 
+``int64_t ext4_free_orphans(struct ext4 *fs);``
+    every file on the list of orphans freed, which is what a mount does
+    after the log is replayed: a file kept is on the list from the
+    unlink that kept it until it is forgotten. the superblock names the
+    newest at byte 232, and each names the next where an inode keeps its
+    time of deletion, which is the format's own list. the number freed,
+    or -1 for a list that could not be read to its end or goes round
+
 ``bool ext4_truncate(struct ext4 *fs, struct ext4_file *f, uint64_t u_size);``
     a regular file made any length. longer reads as zeroes past the old
     end, since a block that is not there does; shorter gives back every
@@ -730,13 +738,13 @@ where each hangs in the namespace is the namespace's to say.
     until the last let go frees it; one held by nothing is freed at once.
     freed at the unlink while it was open, it was a file a descriptor or
     a mapping went on writing into blocks the disk no longer counted as
-    used, and into the next file given its inode. on fat the clusters go
-    at once, open or not, which is that bug in fat's half: fat has no
-    inode to keep a count against, and nothing keeps one yet. and an
-    orphan is on the disk only as an inode nothing names, so a machine
-    that stops before the last let go leaves one for the checker, where
-    ext4 itself keeps a list of them for the next mount to free; the
-    machine going down cleanly frees every orphan still held
+    used, and into the next file given its inode. an orphan goes on the
+    superblock's list of orphans, so a machine that stops before the last
+    let go leaves it there, and the next mount frees it once the log is
+    replayed; the machine going down cleanly frees every orphan still
+    held. on fat the clusters go at once, open or not, which is that bug
+    in fat's half: fat has no inode to keep a count against, and nothing
+    keeps one yet
 
 ``bool disk_hold(size_t which, uint32_t u_ino);``
 ``void disk_let_go(size_t which, uint32_t u_ino);``

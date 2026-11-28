@@ -609,6 +609,62 @@ int main(void)
 
 
 
+    /*
+     * files whose last names go while something holds them: whole, on
+     * the list of orphans, read through what holds them, and off the list
+     * when they are forgotten, from the middle of it as well as its head.
+     * and a machine that stops with one still held: a second mount of
+     * the image, with the first one simply abandoned, is the next boot,
+     * and it frees what was left on the list
+     */
+    {
+        static uint8_t s_arr_put[5000], s_arr_got[5000];
+        for (size_t sz_at = 0; sz_at < sizeof s_arr_put; sz_at++) {
+            s_arr_put[sz_at] = (uint8_t)(sz_at * 7 + 1);
+        }
+        uint32_t u_free = fs.free_blocks;
+        uint32_t u_free_inodes = fs.free_inodes;
+        struct ext4_file older, newer;
+        CHECK(ext4_create(&fs, "orphan-older.bin", 0644, 0, 0, &older)
+              && ext4_write(&fs, &older, 0, s_arr_put, 5000) == 5000
+              && ext4_create(&fs, "orphan-newer.bin", 0644, 0, 0, &newer)
+              && ext4_write(&fs, &newer, 0, s_arr_put, 5000) == 5000,
+              "two files are made");
+        CHECK(fs.u_last_orphan == 0 && ext4_unlink_keep(&fs, "orphan-older.bin")
+              && ext4_unlink_keep(&fs, "orphan-newer.bin"),
+              "and lose their names while they are held");
+        CHECK(!ext4_lookup(&fs, "orphan-older.bin", &f)
+              && !ext4_lookup(&fs, "orphan-newer.bin", &f)
+              && fs.u_last_orphan == newer.ino,
+              "the names are gone, and the newest is the head of the list");
+        CHECK(ext4_read(&fs, &older, 0, s_arr_got, 5000) == 5000
+              && memcmp(s_arr_got, s_arr_put, 5000) == 0,
+              "what was in one still reads through what holds it");
+        CHECK(fs.free_blocks < u_free && fs.free_inodes < u_free_inodes,
+              "and nothing of either is free");
+        CHECK(fsck_clean(&fs, &fd),
+              "the checker calls a disk with orphans on its list clean");
+        CHECK(ext4_forget(&fs, older.ino) && fs.u_last_orphan == newer.ino
+              && fsck_clean(&fs, &fd),
+              "the older one comes off the middle of the list, and what is "
+              "left is still a list");
+
+        struct ext4 next;
+        CHECK(ext4_mount(&next, img_read, img_write, &fd),
+              "the image mounts again, as if the machine had stopped");
+        ext4_set_sync(&next, host_sync);
+        ext4_set_clock(&next, fixed_clock);
+        CHECK(ext4_start_journal(&next) && next.u_last_orphan == newer.ino,
+              "with the one still held on its list");
+        CHECK(ext4_free_orphans(&next) == 1 && next.u_last_orphan == 0,
+              "which that mount frees");
+        CHECK(next.free_blocks == u_free && next.free_inodes == u_free_inodes,
+              "and every block and inode the two had is free again");
+        CHECK(ext4_free_orphans(&next) == 0 && fsck_clean(&next, &fd),
+              "and the list is empty, and the disk clean");
+        CHECK(ext4_stop_journal(&next), "and that mount closes");
+    }
+
     {
         /*
          * the sync goes on *after* the mount, and that is not a style

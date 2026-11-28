@@ -96,6 +96,7 @@ struct ext4 {
     uint32_t blocks_count;
     uint32_t free_blocks;
     uint32_t free_inodes;
+    uint32_t u_last_orphan;       /* the newest file left whole with no name */
     uint32_t first_data_block;
     uint32_t blocks_per_group;
     uint32_t inodes_per_group;
@@ -212,6 +213,15 @@ bool ext4_rmdir(struct ext4 *fs, const char *path);
  */
 bool ext4_unlink_keep(struct ext4 *fs, const char *path);
 bool ext4_forget(struct ext4 *fs, uint32_t u_ino);
+
+/*
+ * a file kept that way is on the disk's list of orphans until it is
+ * forgotten, so a machine that stops while one is held leaves it on the
+ * list rather than leaving an inode nothing names. this frees every file
+ * on the list, which is what a mount does once the log is replayed: the
+ * number freed, or -1 when the list could not be read to the end
+ */
+int64_t ext4_free_orphans(struct ext4 *fs);
 
 /* a name moves; the file does not. */
 bool ext4_rename(struct ext4 *fs, const char *from, const char *to);
