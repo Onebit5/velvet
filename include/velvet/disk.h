@@ -105,8 +105,13 @@ bool disk_lookup(size_t which, const char *path, struct disk_entry *out);
 bool disk_readdir(size_t which, const char *path, size_t index,
                   struct disk_entry *out);
 
-int64_t disk_read(size_t which, uint32_t cluster, uint64_t size,
-                  uint64_t offset, void *buf, uint64_t len);
+/*
+ * up to u_len bytes of the file an entry is, from u_offset, as long as
+ * the file is: its hold's length when it is held, which a write through
+ * any open of it has kept, and the entry's when nothing holds it
+ */
+int64_t disk_read(size_t sz_which, const struct disk_entry *p_entry,
+                  uint64_t u_offset, void *p_buf, uint64_t u_len);
 
 /* make a file if it is not there, and hand back where it lives. */
 bool disk_create(size_t which, const char *path, uint32_t u_mode,
@@ -139,6 +144,14 @@ bool disk_unlink(size_t which, const char *path);
 bool disk_hold(size_t sz_which, const struct disk_entry *p_entry,
                uint32_t *p_hold);
 void disk_let_go(size_t sz_which, uint32_t u_hold);
+
+/*
+ * what every open of a held file agrees on, into an entry one of them
+ * made: its length, and on fat its first cluster and where its record
+ * is now. a write through any of them keeps those in the hold, and an
+ * entry's own are what they were when it last looked
+ */
+void disk_refresh(size_t sz_which, struct disk_entry *p_entry);
 
 bool disk_rename(size_t which, const char *from, const char *to);
 

@@ -723,8 +723,10 @@ where each hangs in the namespace is the namespace's to say.
 ``bool disk_readdir(size_t which, const char *path, size_t index, struct disk_entry *out);``
     the nth thing in a directory
 
-``int64_t disk_read(size_t which, uint32_t cluster, uint64_t size, uint64_t offset, void *buf, uint64_t len);``
-    read from a file already found.
+``int64_t disk_read(size_t which, const struct disk_entry *e, uint64_t offset, void *buf, uint64_t len);``
+    read from a file already found, as far as it goes: as far as its
+    hold says when something holds it, since a write through any open of
+    it keeps its length there, and as far as the entry says otherwise.
 
 ``int64_t disk_write_at(size_t which, struct disk_entry *e, uint64_t offset, const void *buf, uint64_t len);``
     write to a file found by disk_create or disk_lookup.
@@ -764,10 +766,20 @@ where each hangs in the namespace is the namespace's to say.
     found it. false when there was no memory to keep the count in, which
     is an open that fails rather than a file that can vanish under it.
 
-    every open of a fat file still keeps a copy of its length and its
-    first cluster of its own, so two opens writing the same file each
-    see what they wrote and not the other's: an orphan's first cluster
-    is the hold's, and nothing else is shared yet
+    the hold is also where every open of the file finds what they all
+    have to agree on: its length, and on fat its first cluster, which is
+    all a fat file has besides its record, and all an orphan has. a read,
+    a write or a truncate through any open of it starts from the hold's
+    and leaves what it made there, a truncate of the file by its name
+    too. each open kept a copy of its own before, so an open made earlier
+    read the file short and appended into the middle of it, and on fat
+    an open of an empty file another had given a first cluster since
+    gave it a second chain, and named that one in the record
+
+``void disk_refresh(size_t which, struct disk_entry *e);``
+    the hold's length, first cluster and record's place, into an entry
+    an open made earlier, for what asks the open itself: fstat, a seek
+    from the end, an append, and the write back of a shared mapping
 
 ``bool disk_rename(size_t which, const char *from, const char *to);``
     give a file another name, possibly in another directory.

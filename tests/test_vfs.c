@@ -337,10 +337,12 @@ bool disk_readdir(size_t which, const char *path, size_t index,
     return false;
 }
 
-int64_t disk_read(size_t which, uint32_t cluster, uint64_t size,
+static uint32_t s_u_read_by;
+int64_t disk_read(size_t which, const struct disk_entry *p_entry,
                   uint64_t offset, void *buf, uint64_t len)
 {
-    (void)size;
+    uint32_t cluster = p_entry->cluster;
+    s_u_read_by = p_entry->u_hold;
     if (!disk_ready(which)) return -1;
     const char *body = NULL;
     if (which == SLOT_WORK) {
@@ -425,6 +427,19 @@ bool disk_hold(size_t sz_which, const struct disk_entry *p_entry,
 void disk_let_go(size_t sz_which, uint32_t u_hold)
 {
     (void)sz_which; (void)u_hold; s_i_let_gos++;
+}
+/*
+ * the length the hold says a file on this disk has, which another open
+ * may have written it to since, when it is set, and the hold the last
+ * read came by
+ */
+static uint64_t s_u_held_size;
+void disk_refresh(size_t sz_which, struct disk_entry *p_entry)
+{
+    (void)sz_which;
+    if (s_u_held_size != 0) {
+        p_entry->size = s_u_held_size;
+    }
 }
 /* the things a filesystem with opinions can be told. */
 bool disk_lookup_nofollow(size_t which, const char *path,
@@ -1110,6 +1125,17 @@ int main(void)
               && vfs_read_file(p_notes, 0, arr_got, 5) == 5
               && memcmp(arr_got, disk_notes, 5) == 0,
               "and one off the disk the same way");
+        CHECK(p_notes != NULL && s_u_read_by == p_notes->node.u_hold
+              && s_u_read_by != 0,
+              "read by its hold, which knows how long another open made "
+              "it");
+        s_u_held_size = 1234;
+        if (p_notes != NULL) {
+            vfs_refresh(&p_notes->node);
+        }
+        CHECK(p_notes != NULL && p_notes->node.size == 1234,
+              "and its length brought up to date is the hold's");
+        s_u_held_size = 0;
         file_put(p_notes);
         CHECK(s_i_let_gos == i_gone + 1,
               "and let go of at its last release");

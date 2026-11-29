@@ -210,6 +210,11 @@ int64_t vfs_read_store(const struct vfs_file *p_node, uint64_t u_offset,
     (void)p_node;
     return vfs_read_file(&s_file, u_offset, p_buf, (size_t)u_len);
 }
+/* the node's size is the one this test gives it */
+void vfs_refresh(struct vfs_file *p_node)
+{
+    (void)p_node;
+}
 int64_t vfs_write_store(struct vfs_file *p_node, uint64_t u_offset,
                         const void *p_buf, uint64_t u_len)
 {

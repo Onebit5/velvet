@@ -187,7 +187,9 @@ void shared_get(struct shared_pages *p_set)
  * the pages from u_first to u_last that were stored to, written to the
  * file as far as it goes and never further: a store past the end of a
  * file is in the mapping and not in the file, which mapping it did not
- * make any longer. the lock is held
+ * make any longer. how far it goes is what the file says now, which a
+ * write or a truncate through any open of it may have changed. the lock
+ * is held
  */
 static int64_t write_back(struct shared_pages *p_set, uint64_t u_first,
                           uint64_t u_last)
@@ -196,6 +198,7 @@ static int64_t write_back(struct shared_pages *p_set, uint64_t u_first,
         return 0;
     }
     struct vfs_file *p_node = &p_set->p_file->node;
+    vfs_refresh(p_node);
     int64_t i_why = 0;
     for (size_t sz_at = 0; sz_at < p_set->sz_pages; sz_at++) {
         const struct shared_page *p_page = &p_set->arr_pages[sz_at];
@@ -322,8 +325,6 @@ void shared_wrote(const struct vfs_file *p_node, uint64_t u_offset,
     if (p_set == NULL) {
         return;
     }
-    p_set->p_file->node.size = p_node->size;
-    p_set->p_file->node.cluster = p_node->cluster;
     for (size_t sz_at = 0; sz_at < p_set->sz_pages; sz_at++) {
         const struct shared_page *p_page = &p_set->arr_pages[sz_at];
         uint64_t u_in_page;
@@ -364,8 +365,6 @@ void shared_resized(const struct vfs_file *p_node)
     if (p_set == NULL) {
         return;
     }
-    p_set->p_file->node.size = p_node->size;
-    p_set->p_file->node.cluster = p_node->cluster;
     for (size_t sz_at = 0; sz_at < p_set->sz_pages; sz_at++) {
         const struct shared_page *p_page = &p_set->arr_pages[sz_at];
         uint64_t u_start = p_page->u_index * PAGE_SIZE;

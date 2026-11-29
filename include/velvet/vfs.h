@@ -155,8 +155,9 @@ bool vfs_may_read(const struct vfs_file *f, int uid);
 bool vfs_writable(const struct vfs_file *f);
 
 /*
- * a node's size brought up to date, for one that may have been written
- * through another open file since it was looked up
+ * a node's size, and on fat where its chain starts and where its record
+ * is, brought up to date, for one that may have been written through
+ * another open file since it was looked up
  */
 void vfs_refresh(struct vfs_file *p_node);
 

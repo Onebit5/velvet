@@ -611,6 +611,8 @@ static bool disk_hold_node(size_t sz_which, struct vfs_file *p_node)
     struct disk_entry key;
     memset(&key, 0, sizeof key);
     key.ino = p_node->u_ino;
+    key.size = p_node->size;
+    key.cluster = p_node->cluster;
     key.entry_sector = p_node->entry_sector;
     key.entry_offset = p_node->entry_offset;
     return disk_hold(sz_which, &key, &p_node->u_hold);
@@ -887,25 +889,45 @@ bool vfs_rename(const char *from, const char *to)
     return b_ok;
 }
 
+/* what the disk is told of a file on it, out of the node and back */
+static void to_disk(const struct vfs_file *p_node, struct disk_entry *p_entry)
+{
+    memset(p_entry, 0, sizeof *p_entry);
+    p_entry->size = p_node->size;
+    p_entry->cluster = p_node->cluster;
+    p_entry->is_dir = p_node->is_dir;
+    p_entry->entry_sector = p_node->entry_sector;
+    p_entry->entry_offset = p_node->entry_offset;
+    p_entry->u_hold = p_node->u_hold;
+}
+
+static void back_from_disk(struct vfs_file *p_node,
+                           const struct disk_entry *p_entry)
+{
+    p_node->size = p_entry->size;
+    p_node->cluster = p_entry->cluster;
+    p_node->entry_sector = p_entry->entry_sector;
+    p_node->entry_offset = p_entry->entry_offset;
+}
+
 int64_t vfs_read_store(const struct vfs_file *f, uint64_t offset, void *buf,
                        uint64_t len)
 {
     if (f->is_dir) {
         return -1;
     }
-    /* a file in memory knows its own size, whoever else has it open */
+    /*
+     * a file in memory knows its own size, whoever else has it open, and
+     * a file on a disk is as long as its hold says, which any open of it
+     * may have grown since this one last looked
+     */
     if (f->kind == VFS_RAMFS) {
         return ramfs_read(f->u_ino, offset, buf, len);
     }
-    if (offset >= f->size) {
-        return 0;
-    }
-    if (offset + len > f->size) {
-        len = f->size - offset;
-    }
-
     if (f->kind == VFS_DISK) {
-        return disk_read(f->mount, f->cluster, f->size, offset, buf, len);
+        struct disk_entry e;
+        to_disk(f, &e);
+        return disk_read(f->mount, &e, offset, buf, len);
     }
     return -1;
 }
@@ -925,19 +947,9 @@ int64_t vfs_write_store(struct vfs_file *f, uint64_t offset,
     }
 
     struct disk_entry e;
-    memset(&e, 0, sizeof e);
-    e.size = f->size;
-    e.cluster = f->cluster;
-    e.is_dir = false;
-    e.entry_sector = f->entry_sector;
-    e.entry_offset = f->entry_offset;
-    e.u_hold = f->u_hold;
-
+    to_disk(f, &e);
     int64_t n = disk_write_at(f->mount, &e, offset, buf, len);
-    if (n > 0) {
-        f->size = e.size;
-        f->cluster = e.cluster;
-    }
+    back_from_disk(f, &e);
     return n;
 }
 
@@ -982,18 +994,10 @@ static bool truncate_store(struct vfs_file *p_node, uint64_t u_size)
         return false;
     }
     struct disk_entry entry;
-    memset(&entry, 0, sizeof entry);
-    entry.size = p_node->size;
-    entry.cluster = p_node->cluster;
-    entry.entry_sector = p_node->entry_sector;
-    entry.entry_offset = p_node->entry_offset;
-    entry.u_hold = p_node->u_hold;
-    if (!disk_truncate(p_node->mount, &entry, u_size)) {
-        return false;
-    }
-    p_node->size = entry.size;
-    p_node->cluster = entry.cluster;
-    return true;
+    to_disk(p_node, &entry);
+    bool b_ok = disk_truncate(p_node->mount, &entry, u_size);
+    back_from_disk(p_node, &entry);
+    return b_ok;
 }
 
 bool vfs_truncate(struct vfs_file *p_node, uint64_t u_size)
@@ -1037,6 +1041,12 @@ void vfs_refresh(struct vfs_file *p_node)
     uint64_t u_size;
     if (p_node->kind == VFS_RAMFS && ramfs_size(p_node->u_ino, &u_size)) {
         p_node->size = u_size;
+    }
+    if (p_node->kind == VFS_DISK && !p_node->is_dir) {
+        struct disk_entry entry;
+        to_disk(p_node, &entry);
+        disk_refresh(p_node->mount, &entry);
+        back_from_disk(p_node, &entry);
     }
 }
 
