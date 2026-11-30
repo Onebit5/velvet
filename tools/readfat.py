@@ -23,12 +23,14 @@ filesystem is allowed to assume about itself:
   every copy of the table holds the same thing
   the cluster count and the size of the table agree with each other
   every chain ends, stays in range, and belongs to exactly one file
+  every cluster the table calls in use is reached by some name
   a file's chain is exactly as long as its size needs
   every long name is complete, in order, and checksummed to the short
     entry standing behind it
   no entry hides behind the zero byte that ends a directory
   no two entries in one directory share a name, long or short
   every directory has . and .., and .. really is its parent
+  the volume says it was put away, in both places a volume says so
 
 usage:
   readfat.py <image>             check it, and say what is wrong
@@ -51,6 +53,13 @@ LFN_AT = (1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30)
 
 EOC = 0x0ffffff8
 BAD_CLUSTER = 0x0ffffff7
+
+# the clean bit of the table's second entry, set when the volume was put
+# away, beside the bit that says a read once failed; and the boot
+# sector's byte that says the same, its low bit set while in use
+TABLE_CLEAN = 0x08000000
+TABLE_STATE = 0x0c000000
+BOOT_STATE_AT = 0x41
 
 
 class Bad(Exception):
@@ -225,8 +234,13 @@ class Check:
         if first & 0xff != u8(fs.raw, 21):
             self.bad("the first entry of the table does not hold the media"
                      " descriptor")
-        if fs.fat(1) < EOC:
+        # two bits of the second entry say how the volume was left, and
+        # the end mark is the rest of it
+        if fs.fat(1) | TABLE_STATE < EOC:
             self.bad("the second entry of the table is not an end mark")
+        if not fs.fat(1) & TABLE_CLEAN or u8(fs.raw, BOOT_STATE_AT) & 1:
+            self.bad("the volume says it is in use: whatever had it mounted"
+                     " stopped without putting it away")
 
         for copy in range(1, fs.num_fats):
             a = fs.reserved * fs.sector
@@ -426,11 +440,24 @@ class Check:
                 self.tree.append((here, size, False))
                 self.claim(first, size, here, False)
 
+    def unreached(self):
+        """clusters the table calls in use and no name reaches: a chain
+        a file was given and its record never said so, or a file's whose
+        name went while something held it, and the clusters never
+        given back"""
+        fs = self.fs
+        lost = [c for c in range(2, fs.clusters + 2)
+                if fs.fat(c) not in (0, BAD_CLUSTER) and c not in self.owner]
+        if lost:
+            self.bad(f"{len(lost)} cluster(s) in use that no name reaches,"
+                     f" the first {lost[0]}")
+
     def run(self):
         self.geometry()
         self.fsinfo()
         self.claim(self.fs.root_cluster, 0, '/', True)
         self.walk(self.fs.root_cluster, '/', self.fs.root_cluster)
+        self.unreached()
         return self.problems
 
 

@@ -29,7 +29,8 @@ what is here checks the kernel and the formats the kernel reads.
    on-disk layout, sharing no line with the driver or the formatter.
 
 ``readfat.py``
-   the same, for fat32.
+   the same, for fat32: among the rest, every cluster the table calls in
+   use is reached by a name, and the volume says it was put away.
 
 ``fsckcheck.py``
    break a filesystem on purpose, one deliberate break per check, and demand
