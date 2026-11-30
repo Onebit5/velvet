@@ -63,7 +63,8 @@ lines:
    ok 2 shutdown: the machine powered itself off
    ok 3 shutdown: partition 1 of the disk is clean afterwards
    ok 4 shutdown: partition 2 of the disk is clean afterwards
-   # Totals: pass:4 fail:0
+   ok 5 shutdown: partition 3 of the disk is clean afterwards
+   # Totals: pass:5 fail:0
 
 the results after the tests' own are the machine going down. ``/init``
 powers it off after the last test, and the run checks that it did: that
@@ -75,8 +76,11 @@ its superblock no longer asks for its journal to be replayed, which a
 mount sets and only an unmount clears, nor lists a file with no name
 that something held, which a clean shutdown frees, and ``fsckext4`` and
 ``tools/readext4.py``, which share no line with the driver, find
-nothing wrong with it. a shutdown that left a filesystem mounted, or
-anything half written, shows there and nowhere else.
+nothing wrong with it. every fat32 one is read by ``tools/readfat.py``,
+which holds it to saying it was put away, in the table's clean bit and
+in the boot sector, and to every cluster in use being reached by a
+name. a shutdown that left a filesystem mounted, or anything half
+written, shows there and nowhere else.
 
 ``make kselftest`` fails when any of it does. the whole serial log of the
 run, everything the kernel printed included, is kept in

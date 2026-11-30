@@ -24,9 +24,10 @@ the machine going down is checked too, as results after the tests'
 own: that it powered itself off, with the kernel saying so and without
 a panic, and then, from here, that every ext4 filesystem on the copy of
 the disk was unmounted with no orphans left, by its superblock, and is
-clean by the --fsck checker and by readext4.py, neither of which shares
-a line with the driver. a mount, a journal or an unmount that left
-anything behind shows there and nowhere else.
+clean by the --fsck checker and by readext4.py, and that every fat32
+one says it was put away and is clean by readfat.py, none of which
+shares a line with the driver. a mount, a journal or an unmount that
+left anything behind shows there and nowhere else.
 
   usage: run_kselftest.py [--timeout SECONDS] [--disk DISK] [--fsck FSCK]
                           KERNEL ARCHIVE TEST...
@@ -55,6 +56,8 @@ DOWN_S = 60
 TAP = re.compile(r"^(TAP version \d+|\d+\.\.\d+|(not )?ok \d+.*|#( .*)?)$")
 READEXT4 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "..", "..", "readext4.py")
+READFAT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       "..", "..", "readfat.py")
 SECTOR = 512
 # the superblock is 1024 bytes into the filesystem, its magic 56 into
 # that and its incompatible features 96
@@ -68,6 +71,10 @@ EXT4_MAGIC = b"\x53\xef"
 # mount sets it and an unmount clears it, so a filesystem that powered
 # off with it set was never unmounted, however consistent it is
 EXT4_RECOVER = 0x4
+# where a fat32 boot sector says what it is. readfat.py reads the rest,
+# whether the volume was put away among it
+FAT_TYPE_AT = 82
+FAT32_TYPE = b"FAT32   "
 # what is worth repeating from a panic: what happened and where
 PANIC_LINES = re.compile(r"cpu exception|page fault at|double fault|"
                          r"KERNEL PANIC|^in thread")
@@ -195,19 +202,23 @@ def partitions(disk):
 
 
 def filesystems(disk):
-    """the partitions of the disk that hold ext4"""
+    """the partitions of the disk that hold ext4 or fat32, as (number,
+    first byte, bytes, which)"""
     out = []
     with open(disk, "rb") as f:
         for part in partitions(disk):
             f.seek(part[1] + EXT4_MAGIC_AT)
             if f.read(2) == EXT4_MAGIC:
-                out.append(part)
+                out.append(part + ("ext4",))
+            f.seek(part[1] + FAT_TYPE_AT)
+            if f.read(len(FAT32_TYPE)) == FAT32_TYPE:
+                out.append(part + ("fat32",))
     return out
 
 
-def unclean(disk, first, size, checker):
+def unclean(disk, first, size, kind, checker):
     """what is wrong with the filesystem at `first`, unmounted and read
-    by the two checkers, or "" when nothing is"""
+    by the checkers, or "" when nothing is"""
     part = os.path.join(os.path.dirname(disk), "part.img")
     with open(disk, "rb") as f, open(part, "wb") as out:
         f.seek(first)
@@ -217,13 +228,16 @@ def unclean(disk, first, size, checker):
         f.seek(first + EXT4_LAST_ORPHAN_AT)
         orphan, = struct.unpack("<I", f.read(4))
     said = ""
-    if incompat & EXT4_RECOVER:
+    checkers = ([checker, "-n", part], [sys.executable, READEXT4, part])
+    if kind == "fat32":
+        checkers = ([sys.executable, READFAT, part],)
+    elif incompat & EXT4_RECOVER:
         said = ("its superblock still asks for the journal to be replayed: "
                 "it was never unmounted")
     elif orphan != 0:
         said = ("its superblock still lists a file with no name, inode %d: "
                 "the shutdown left it held" % orphan)
-    for cmd in ([checker, "-n", part], [sys.executable, READEXT4, part]):
+    for cmd in checkers:
         if said:
             break
         r = subprocess.run(cmd, stdout=subprocess.PIPE,
@@ -395,7 +409,7 @@ def run(kernel, archive, tests, timeout, log, disk, checker):
     else:
         print("ok %d %s" % (n, name))
         passed += 1
-    for number, first, size in parts:
+    for number, first, size, kind in parts:
         n += 1
         name = ("shutdown: partition %d of the disk is clean afterwards"
                 % number)
@@ -404,7 +418,7 @@ def run(kernel, archive, tests, timeout, log, disk, checker):
                   "itself off" % (n, name))
             failed += 1
             continue
-        said = unclean(disk, first, size, checker)
+        said = unclean(disk, first, size, kind, checker)
         for l in said.splitlines():
             print("# " + l)
         if said:

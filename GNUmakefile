@@ -250,8 +250,8 @@ SELFTEST_BINS := $(addprefix $(BINDIR)/selftests/,$(SELFTESTS))
 # the tests of what only root may do. each goes on the medium so that only
 # root may run it, which is how /init knows to run it as root rather than
 # as its guest; every other test anyone may run
-SELFTEST_ROOT := fs/blockdev fs/fatorphan fs/fsck fs/mknod fs/mount fs/opens \
-                 fs/root net/dhcp
+SELFTEST_ROOT := fs/blockdev fs/fatorphan fs/fatsweep fs/fsck fs/mknod \
+                 fs/mount fs/opens fs/root net/dhcp
 
 # the tests written to say the same on any kernel with the interface
 # this one has: threads, futexes, posix_spawn, what a process has had of
@@ -399,13 +399,16 @@ $(BUSYBOX): $(SELFTEST_DIR)/busybox/release.mk tools/busybox.py
 #
 # three partitions: the system, somewhere to *work* that is not the
 # system, and a fat32 one, so the partition scan has something of another
-# kind to find. the system partition is built by the C formatter, so the
-# disk the machine runs on is a real ext4, extents and all. the work image
-# is made smaller than the partition it goes in, and that is deliberate:
-# 8 MiB of filesystem inside 24 MiB of partition is exactly the situation
-# the resize call exists for, so the machine has something to grow
+# kind to find, with clusters enough to be fat32 by the specification's
+# count, which the check after a shutdown holds it to. the system
+# partition is built by the C formatter, so the disk the machine runs on
+# is a real ext4, extents and all. the work image is made smaller than
+# the partition it goes in, and that is deliberate: 8 MiB of filesystem
+# inside 24 MiB of partition is exactly the situation the resize call
+# exists for, so the machine has something to grow. the sizes are here,
+# so a disk made before this file last changed is made again
 $(DISK): $(T)/mkext4 tools/mkfat.py tools/mkdisk.py $(MACHINE_LOADER) \
-         $(MACHINE_DYNAMIC) $(MACHINE_NATIVE) $(BUSYBOX) \
+         $(MACHINE_DYNAMIC) $(MACHINE_NATIVE) $(BUSYBOX) GNUmakefile \
          $(shell find base/diskroot -type f 2>/dev/null)
 	@rm -rf $(BINDIR)/diskroot
 	@cp -r base/diskroot $(BINDIR)/diskroot
@@ -424,7 +427,7 @@ $(DISK): $(T)/mkext4 tools/mkfat.py tools/mkdisk.py $(MACHINE_LOADER) \
 	@$(T)/mkext4 $(BINDIR)/diskroot.img $(BINDIR)/diskroot 32 >/dev/null
 	@$(T)/mkext4 $(BINDIR)/work.img $(BINDIR)/workroot 8 work >/dev/null
 	@dd if=/dev/zero of=$(BINDIR)/work.img bs=1M count=0 seek=24 2>/dev/null
-	@python3 tools/mkfat.py  $(BINDIR)/compendium.img base/diskroot 24 >/dev/null
+	@python3 tools/mkfat.py  $(BINDIR)/compendium.img base/diskroot 36 >/dev/null
 	@python3 tools/mkdisk.py $@ gpt $(BINDIR)/diskroot.img:linux $(BINDIR)/work.img:work \
 		$(BINDIR)/compendium.img:fat32
 
