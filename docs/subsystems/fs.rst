@@ -900,7 +900,7 @@ disk at all.
     make a directory. the same naming as fat32_create, and the new directory is born with the two entries every directory has
 
 ``bool fat32_rmdir(struct fat32 *fs, const char *path);``
-    remove an empty one. a directory with anything in it is refused, unlinking a tree is a different operation and should look like one
+    remove an empty one. a directory with anything in it is refused, unlinking a tree is a different operation and should look like one. its name goes before its clusters do, as a file's does
 
 ``bool fat32_unlink(struct fat32 *fs, const char *path);``
     remove a file. the entry is struck out, and the long-name entries in
@@ -916,7 +916,7 @@ disk at all.
     with nothing to go back and correct
 
 ``bool fat32_truncate(struct fat32 *fs, struct fat32_file *f, uint64_t u_size);``
-    a file made any length: zeroes written past the old end, since fat has no holes and a free cluster still holds what it held, and the chain ended and the rest freed short of it
+    a file made any length: zeroes written past the old end, since fat has no holes and a free cluster still holds what it held, and the chain ended and the rest freed short of it. cut to nothing, its record lets go of the chain before the chain goes
 
 ``bool fat32_usage(struct fat32 *fs, uint32_t *used, uint32_t *total);``
     how much of the disk is spoken for, in clusters

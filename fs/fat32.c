@@ -1154,6 +1154,21 @@ static bool strike_slots(struct fat32 *fs, uint32_t cluster, uint32_t start,
     return true;
 }
 
+/*
+ * a fresh cluster with nothing in it, which for a directory means every
+ * byte zero, the first zero byte is what says "no more entries"
+ */
+static bool blank_cluster(struct fat32 *fs, uint32_t cluster)
+{
+    memset(fs->scratch, 0, FAT32_SECTOR);
+    for (uint32_t s = 0; s < fs->sectors_per_cluster; s++) {
+        if (!write_sector(fs, cluster_lba(fs, cluster) + s, fs->scratch)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* room for a run of entries, growing the directory by a cluster if there is none. */
 static bool free_run(struct fat32 *fs, uint32_t dir_cluster, uint32_t slots,
                      uint64_t *lba_out, uint32_t *off_out)
@@ -1195,16 +1210,16 @@ static bool free_run(struct fat32 *fs, uint32_t dir_cluster, uint32_t slots,
             return false;
         }
         if (next >= EOC) {
-            /* the directory is full. */
+            /*
+             * the directory is full. the cluster it grows into is blank
+             * before the chain reaches it: a cluster off the free list
+             * holds whatever it last held, and read as part of the
+             * directory, that is names on clusters that are other files'
+             */
             uint32_t fresh = alloc_cluster(fs);
-            if (fresh == 0 || !fat_set(fs, cluster, fresh)) {
+            if (fresh == 0 || !blank_cluster(fs, fresh)
+                || !fat_set(fs, cluster, fresh)) {
                 return false;
-            }
-            memset(fs->scratch, 0, FAT32_SECTOR);
-            for (uint32_t s = 0; s < fs->sectors_per_cluster; s++) {
-                if (!write_sector(fs, cluster_lba(fs, fresh) + s, fs->scratch)) {
-                    return false;
-                }
             }
             next = fresh;
         }
@@ -1310,21 +1325,6 @@ bool fat32_create(struct fat32 *fs, const char *path, struct fat32_file *out)
 }
 
 
-
-/*
- * a fresh cluster with nothing in it, which for a directory means every
- * byte zero, the first zero byte is what says "no more entries"
- */
-static bool blank_cluster(struct fat32 *fs, uint32_t cluster)
-{
-    memset(fs->scratch, 0, FAT32_SECTOR);
-    for (uint32_t s = 0; s < fs->sectors_per_cluster; s++) {
-        if (!write_sector(fs, cluster_lba(fs, cluster) + s, fs->scratch)) {
-            return false;
-        }
-    }
-    return true;
-}
 
 bool fat32_mkdir(struct fat32 *fs, const char *path)
 {
@@ -1460,10 +1460,15 @@ bool fat32_truncate(struct fat32 *fs, struct fat32_file *f, uint64_t u_size)
         uint32_t u_per = fat32_cluster_bytes(fs);
         uint32_t u_keep = (uint32_t)((u_size + u_per - 1) / u_per);
         if (u_keep == 0) {
-            if (f->first_cluster != 0 && !free_chain(fs, f->first_cluster)) {
-                return false;
-            }
+            /*
+             * the record lets go of the chain before the chain goes, as
+             * an unlink's name does
+             */
+            uint32_t u_chain = f->first_cluster;
             f->first_cluster = 0;
+            f->size = 0;
+            return update_entry(fs, f)
+                   && (u_chain == 0 || free_chain(fs, u_chain));
         } else {
             uint32_t u_last;
             uint32_t u_next;
@@ -1564,10 +1569,8 @@ bool fat32_rmdir(struct fat32 *fs, const char *path)
         return false;
     }
 
-    if (!free_chain(fs, d.first_cluster)) {
-        return false;
-    }
-    return strike_out(fs, &d);
+    /* the name first and then the clusters, as an unlink does, below */
+    return strike_out(fs, &d) && free_chain(fs, d.first_cluster);
 }
 
 /* a file whose name an unlink may take, found by it */
