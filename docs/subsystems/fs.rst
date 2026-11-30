@@ -750,9 +750,10 @@ where each hangs in the namespace is the namespace's to say.
     next file's to be named in, so the orphan is written with no record
     to go back to, and its chain is followed from the first cluster its
     hold keeps. fat keeps no list, so a machine that stops with a fat
-    orphan held leaves its chain as clusters nothing names, which is as
-    much as the format can say. the machine going down cleanly frees
-    every orphan still held, on either
+    orphan held leaves its chain as clusters no name reaches, and the
+    next mount, finding the volume was left in use, gives back every
+    cluster of that kind, fat32_start below. the machine going down
+    cleanly frees every orphan still held, on either
 
 ``bool disk_hold(size_t which, const struct disk_entry *e, uint32_t *p_hold);``
 ``void disk_let_go(size_t which, uint32_t u_hold);``
@@ -877,6 +878,40 @@ disk at all.
 
 ``bool fat32_mount(struct fat32 *fs, fat32_io read, fat32_out write, void *ctx);``
     read the boot sector and check it says what it should.
+
+``int64_t fat32_start(struct fat32 *fs, uint8_t *map, size_t bytes);``
+``bool fat32_stop(struct fat32 *fs);``
+``size_t fat32_map_bytes(const struct fat32 *fs);``
+    a volume says it is in use while it is mounted, and that it was put
+    away once it is: the clean bit of the table's second entry, which the
+    specification gives, and the low bit of the boot sector's byte at
+    0x41, which some systems read instead, both written, either one read
+    as in use. disk.c starts a volume once it is mounted and has that on
+    the disk before anything else is written to it, and stops it once
+    everything else written to it is on the disk.
+
+    a start that finds the volume was left in use, by a machine that
+    stopped with it mounted, first gives back every cluster the table
+    calls in use and no name reaches. fat has no log, so that is all it
+    can know of what the machine was doing: a file unlinked while it was
+    open, a chain a write grew before its record said so, a directory
+    made and not yet named. every change to the volume names nothing it
+    has not finished and frees nothing still named, so a stop never
+    leaves a name on clusters the table calls free, which no sweep could
+    put right. finding which clusters a name reaches is the
+    whole tree: every name in every directory, read a directory at a time
+    off a map of two bits a cluster the caller gives, fat32_map_bytes of
+    it, so the walk needs nothing more however deep the tree is. a
+    directory that cannot be read to its end, an unreadable cluster or a
+    broken chain, a loop among them, frees nothing: a cluster unreached
+    is then a guess. a volume that could not be swept stays marked in
+    use when it is stopped, for the next mount to try
+
+    what a stop can still leave that the sweep does not put right: a
+    rename stopped between writing the new name and striking the old
+    leaves the file under both names, and a truncate stopped between
+    ending the chain and correcting the record leaves a record longer
+    than its chain. fat has no way to make either one write
 
 ``void fat32_set_clock(struct fat32 *fs, fat32_clock clock);``
     where the time comes from.

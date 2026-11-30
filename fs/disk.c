@@ -473,6 +473,34 @@ static int part_of(unsigned drive, uint64_t first, uint64_t sectors)
     return -1;
 }
 
+/*
+ * a fat volume just mounted says it is in use, on the disk before
+ * anything else is written to it, so a machine that stops with it
+ * mounted leaves it saying so. one a machine left that way first has
+ * what that machine left no name reaching given back. the map that takes
+ * is the volume's size, so it is had before the lock and the walk made
+ * under it, the way a long write is
+ */
+static void start_fat(struct mount *p_mount)
+{
+    size_t sz_map = fat32_map_bytes(&p_mount->fat);
+    uint8_t *p_map = kmalloc(sz_map);
+    uint64_t u_flags = enter();
+    int64_t i_freed = fat32_start(&p_mount->fat, p_map,
+                                  (p_map != NULL) ? sz_map : 0);
+    bool b_synced = bcache_sync();
+    leave(u_flags);
+    kfree(p_map);
+    if (i_freed > 0) {
+        kprintf("mount      : %lld clusters the last machine left with no "
+                "name are freed now\n", (long long)i_freed);
+    } else if (i_freed < 0 || !b_synced) {
+        kprintf("mount      : the clusters the last machine left with no "
+                "name could not be looked for, and it stays marked in "
+                "use\n");
+    }
+}
+
 int disk_mount_block(const struct disk_block *p_block, enum disk_kind e_want)
 {
     uint64_t flags = enter();
@@ -503,6 +531,9 @@ int disk_mount_block(const struct disk_block *p_block, enum disk_kind e_want)
                  ? (int)i : -EINVAL;
     }
     leave(flags);
+    if (i_slot >= 0 && mounts[i_slot].kind == DISK_FAT32) {
+        start_fat(&mounts[i_slot]);
+    }
 
     if (i_slot >= 0) {
         kprintf("mount      : %s \"%s\" on %s%s\n",
@@ -513,6 +544,16 @@ int disk_mount_block(const struct disk_block *p_block, enum disk_kind e_want)
                   "is made" : "");
     }
     return i_slot;
+}
+
+/*
+ * and once everything written to a fat volume is on it, it says it was
+ * put away, which is the one write that has to come last. under the lock
+ */
+static bool put_away(struct mount *p_mount)
+{
+    return p_mount->kind != DISK_FAT32
+           || (fat32_stop(&p_mount->fat) && bcache_sync());
 }
 
 bool disk_unmount_slot(size_t which)
@@ -527,6 +568,9 @@ bool disk_unmount_slot(size_t which)
         ok = ext4_stop_journal(&m->ext);
     }
     ok = bcache_sync() && ok;
+    if (m->ready) {
+        ok = put_away(m) && ok;
+    }
     m->ready = false;
     m->part = -1;
     leave(flags);
@@ -1128,6 +1172,11 @@ bool disk_unmount(void)
         }
     }
     ok = bcache_sync() && ok;
+    for (size_t sz_at = DISK_MOUNTS; sz_at-- > 0;) {
+        if (mounts[sz_at].ready) {
+            ok = put_away(&mounts[sz_at]) && ok;
+        }
+    }
     leave(flags);
     return ok;
 }

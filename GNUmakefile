@@ -457,7 +457,7 @@ TEST_BINS := $(T)/kprintf $(T)/mm $(T)/buddy $(T)/slab \
              $(T)/epoch $(T)/pressure $(T)/hash $(T)/chacha20 \
              $(T)/loadavg \
              $(T)/random \
-             $(T)/crash \
+             $(T)/crash $(T)/fatcrash \
              $(T)/resize $(T)/switch \
              $(T)/proc $(T)/meminfo $(T)/cpuinfo
 
@@ -601,6 +601,9 @@ $(T)/crash:    tests/test_crash.c    fs/ext4.c \
                fs/jbd2.c \
                tools/mkfs.c tools/fsck.c \
                lib/string.c
+# and on fat, which has no log: what the next mount makes of a volume
+# the machine stopped writing to after every write of some work
+$(T)/fatcrash: tests/test_fatcrash.c fs/fat32.c lib/string.c
 # growing a filesystem onto a disk bigger than the one it was made for.
 # the formatter, the driver and the checker again, and for the same
 # reason: what is under test is whether a resize leaves a filesystem,
