@@ -26,16 +26,37 @@ void *kmalloc(size_t n)
 {
     return malloc(n);
 }
+
+/*
+ * the pipe two closers race over, which is counted rather than freed
+ * when it is freed, so a second free is a number and not a crash
+ */
+static void *s_p_raced;
+static int s_i_raced_frees;
+
 void kfree(void *p)
 {
+    if (p != NULL && p == __atomic_load_n(&s_p_raced, __ATOMIC_ACQUIRE)) {
+        __atomic_add_fetch(&s_i_raced_frees, 1, __ATOMIC_ACQ_REL);
+        return;
+    }
     free(p);
 }
 
+/*
+ * the host's threads, for two closers at once. the host says what
+ * sched_yield is and so does the kernel, differently, and nothing here
+ * calls the kernel's, so its is put out of the way while its headers are
+ * read
+ */
+#include <pthread.h>
+#define sched_yield kernel_sched_yield
 #include <velvet/process.h>
 #include <velvet/pipe.h>
 #include <velvet/file.h>
 #include <velvet/slab.h>
 #include <velvet/vfs.h>
+#undef sched_yield
 #include <uapi/velvet/errno.h>
 #include <uapi/velvet/fcntl.h>
 /* the host's S_IFIFO is the number the kernel's is */
@@ -97,6 +118,60 @@ void *slab_alloc(struct slab_cache *cache)
 void slab_free(void *object)
 {
     free(object);
+}
+
+/*
+ * the last reader and the last writer of one pipe let go of it at the
+ * same moment, on two cpus, as two programs at the ends of a pipeline
+ * do when both are done. a round at a time: the pipe is made, both are
+ * let go at once, and the round ends when both have closed
+ */
+#define RACE_ROUNDS 200000
+
+static int s_i_round;
+static int s_i_closed;
+
+static void *closer(void *p_arg)
+{
+    bool b_reader = p_arg != NULL;
+    for (int i_round = 1; i_round <= RACE_ROUNDS; i_round++) {
+        while (__atomic_load_n(&s_i_round, __ATOMIC_ACQUIRE) < i_round) {
+        }
+        struct pipe *p = __atomic_load_n(&s_p_raced, __ATOMIC_ACQUIRE);
+        if (b_reader) {
+            pipe_close_read(p);
+        } else {
+            pipe_close_write(p);
+        }
+        __atomic_add_fetch(&s_i_closed, 1, __ATOMIC_ACQ_REL);
+    }
+    return NULL;
+}
+
+/* how many rounds freed the pipe other than once */
+static int race_closers(void)
+{
+    pthread_t reader, writer;
+    int i_wrong = 0;
+    if (pthread_create(&reader, NULL, closer, (void *)1) != 0
+        || pthread_create(&writer, NULL, closer, NULL) != 0) {
+        return -1;
+    }
+    for (int i_round = 1; i_round <= RACE_ROUNDS; i_round++) {
+        struct pipe *p = pipe_create();
+        __atomic_store_n(&s_i_raced_frees, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_p_raced, p, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_i_round, i_round, __ATOMIC_RELEASE);
+        while (__atomic_load_n(&s_i_closed, __ATOMIC_ACQUIRE) < 2 * i_round) {
+        }
+        i_wrong += (__atomic_load_n(&s_i_raced_frees, __ATOMIC_ACQUIRE) != 1)
+                   ? 1 : 0;
+        __atomic_store_n(&s_p_raced, NULL, __ATOMIC_RELEASE);
+        free(p);
+    }
+    pthread_join(reader, NULL);
+    pthread_join(writer, NULL);
+    return i_wrong;
 }
 
 /* nobody is running: a pipe read here is nobody's */
@@ -393,6 +468,20 @@ int main(void)
         file_put(p_r);
         CHECK(pipe_count() == sz_before,
               "and the last close of the fifo frees its pipe");
+    }
+
+    {
+        size_t sz_before = pipe_count();
+        int i_wrong = race_closers();
+        if (i_wrong != 0) {
+            printf("  %d of %d rounds freed the pipe other than once\n",
+                   i_wrong, RACE_ROUNDS);
+        }
+        CHECK(i_wrong == 0,
+              "the last reader and the last writer closing at once, on two "
+              "cpus, free their pipe once, every time");
+        CHECK(pipe_count() == sz_before - (size_t)i_wrong,
+              "and it is counted gone once");
     }
 
     if (failures == 0) printf("all good\n");

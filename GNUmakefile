@@ -521,6 +521,7 @@ $(T)/locks:    LDLIBS = -pthread
 $(T)/path:     tests/test_path.c     fs/path.c
 $(T)/pipe:     tests/test_pipe.c     fs/pipe.c fs/file.c \
                sched/spinlock.c lib/string.c
+$(T)/pipe:     LDLIBS = -pthread
 $(T)/ramfs:    tests/test_ramfs.c    fs/ramfs.c \
                sched/spinlock.c lib/string.c
 $(T)/bcache:   tests/test_bcache.c   fs/bcache.c \
