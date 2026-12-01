@@ -78,15 +78,28 @@ static struct thread *ring;
 /* the thread that the loader handed the cpu to. */
 static struct thread boot_thread;
 
+/*
+ * the thread running on this core, which is the caller. which core this
+ * is and what it is running are two reads, and the timer switches a
+ * thread out in the middle of a call too, to go on later on whichever
+ * core is free: between the two reads it read what the core it had left
+ * was running by then, another thread of another process, whose pid a
+ * call then went on with, and whose descriptors a write went to. with
+ * interrupts off the core cannot change between them, and once read the
+ * thread is the caller, wherever it runs after
+ */
 struct thread *sched_current(void)
 {
-    return current;
+    uint64_t u_flags = irq_save();
+    struct thread *p_thread = current;
+    irq_restore(u_flags);
+    return p_thread;
 }
 
 /* kprintf's question, answered: the running thread's capture, if any. */
 static struct kcapture *capture_of_current(void)
 {
-    struct thread *p_thread = current;
+    struct thread *p_thread = sched_current();
     if (p_thread == NULL || p_thread->u_in_interrupt != 0) {
         return NULL;
     }
@@ -95,7 +108,7 @@ static struct kcapture *capture_of_current(void)
 
 void sched_capture(struct kcapture *p_cap)
 {
-    struct thread *p_thread = current;
+    struct thread *p_thread = sched_current();
     if (p_thread != NULL) {
         p_thread->p_capture = p_cap;
     }
