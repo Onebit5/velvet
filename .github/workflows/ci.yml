@@ -21,8 +21,10 @@ jobs:
 
   build-and-test:
     runs-on: ubuntu-latest
-    # the job takes three minutes. a hang is a failure, not six hours
-    timeout-minutes: 15
+    # the job takes three minutes and busybox's testsuite on the machine,
+    # which qemu runs with no kvm in half an hour or so. a hang is a
+    # failure, not six hours
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v4
@@ -66,6 +68,16 @@ jobs:
 
       - name: build the kernel
         run: make
+
+      # busybox's testsuite runs on the runner as well as on the machine,
+      # in a chroot of the tree the disk takes it from, which it makes in
+      # a user namespace as root of it. ubuntu lets apparmor refuse those
+      # to anyone without a profile saying otherwise; where it does, this
+      # lets it
+      - name: let busybox's testsuite make its chroot
+        run: |
+          f=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          [ ! -e $f ] || echo 0 | sudo tee $f
 
       # every check there is, the fast feedback first: the host suites
       # and the checkers, ordinary linux programs that catch most of what
