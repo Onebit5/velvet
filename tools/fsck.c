@@ -561,6 +561,60 @@ static void walk_dir_block(struct check *c, const uint8_t *block,
     }
 }
 
+/*
+ * the block an extent tree puts a directory's logical block `logical`
+ * in, 0 for none, down through as many index nodes as the tree has, one
+ * of the workspace's node buffers a level, as claim_extents walks it.
+ * a directory gets index nodes as files do: once its runs no longer fit
+ * in its inode, which one that has names made and removed in it for a
+ * while comes to. false for a tree that does not parse
+ */
+static bool dir_block_of(struct check *c, const uint8_t *p_node,
+                         uint32_t u_max_here, uint32_t u_level,
+                         uint32_t u_logical, uint32_t *p_block)
+{
+    if (rd16(p_node + 0) != EXT4_EXTENT_MAGIC) {
+        return false;
+    }
+    uint32_t u_entries = rd16(p_node + 2);
+    uint32_t u_depth = rd16(p_node + 6);
+    if (u_entries > rd16(p_node + 4) || rd16(p_node + 4) > u_max_here
+        || u_depth > 5 || u_level >= 5) {
+        return false;
+    }
+
+    const uint8_t *p_under = NULL;
+    for (uint32_t u_at = 0; u_at < u_entries; u_at++) {
+        const uint8_t *p_rec = p_node + 12 + u_at * 12;
+        uint32_t u_first = rd32(p_rec + 0);
+        if (u_depth > 0) {
+            p_under = (u_first <= u_logical) ? p_rec : p_under;
+            continue;
+        }
+        uint32_t u_len = rd16(p_rec + 4);
+        if (u_len > 32768) {
+            u_len -= 32768;
+        }
+        if (u_logical >= u_first && u_logical < u_first + u_len) {
+            *p_block = (uint32_t)((((uint64_t)rd16(p_rec + 6) << 32)
+                                   | rd32(p_rec + 8)) + (u_logical - u_first));
+            return true;
+        }
+    }
+    if (p_under == NULL) {
+        *p_block = 0;
+        return true;
+    }
+    uint64_t u_child = ((uint64_t)rd16(p_under + 8) << 32)
+                       | rd32(p_under + 4);
+    if (u_child < c->first_data_block || u_child >= c->blocks_count
+        || !read_block(c, (uint32_t)u_child, c->node[u_level])) {
+        return false;
+    }
+    return dir_block_of(c, c->node[u_level], (c->block_size - 12) / 12,
+                        u_level + 1, u_logical, p_block);
+}
+
 /* every block of a directory, whichever map it uses. */
 static void walk_dir(struct check *c, uint32_t ino, uint32_t parent)
 {
@@ -577,29 +631,9 @@ static void walk_dir(struct check *c, uint32_t ino, uint32_t parent)
         uint32_t block = 0;
 
         if (rd32(inode + 32) & EXT4_EXTENTS_FL) {
-            /*
-             * the same walk as the driver's, kept short: a directory
-             * deep enough to need an index node is one this machine
-             * will not make
-             */
-            const uint8_t *node = inode + 40;
-            if (rd16(node + 0) != EXT4_EXTENT_MAGIC || rd16(node + 6) != 0) {
+            if (!dir_block_of(c, inode + 40, (60 - 12) / 12, 0, i, &block)) {
                 found(c, FSCK_EXTENT_BAD);
                 return;
-            }
-            uint32_t entries = rd16(node + 2);
-            for (uint32_t e = 0; e < entries; e++) {
-                const uint8_t *rec = node + 12 + e * 12;
-                uint32_t first = rd32(rec + 0);
-                uint32_t len = rd16(rec + 4);
-                if (len > 32768) {
-                    len -= 32768;
-                }
-                if (i >= first && i < first + len) {
-                    block = (uint32_t)((((uint64_t)rd16(rec + 6) << 32)
-                                        | rd32(rec + 8)) + (i - first));
-                    break;
-                }
             }
         } else if (i < 12) {
             block = rd32(inode + 40 + i * 4);

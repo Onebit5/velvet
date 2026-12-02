@@ -610,6 +610,39 @@ int main(void)
 
 
     /*
+     * a directory grown a block at a time, with a block of another file
+     * taken between each, until its runs no longer fit in its inode and
+     * its extent tree has an index node above them, as a directory that
+     * has names made and removed in it for a while does. the checker
+     * reads it the way the driver does, every name in it reached
+     */
+    {
+        static const uint8_t s_arr_block[1024];
+        char arr_name[64 + 210];
+        bool b_made = ext4_mkdir(&fs, "deep", 0755, 0, 0);
+        for (int i_at = 0; b_made && i_at < 64; i_at++) {
+            struct ext4_file spacer;
+            snprintf(arr_name, sizeof arr_name, "deep/%0200d", i_at);
+            b_made = ext4_create(&fs, arr_name, 0644, 0, 0, &f);
+            snprintf(arr_name, sizeof arr_name, "spacer-%d", i_at);
+            b_made = b_made
+                     && ext4_create(&fs, arr_name, 0644, 0, 0, &spacer)
+                     && ext4_write(&fs, &spacer, 0, s_arr_block,
+                                   sizeof s_arr_block)
+                        == (int64_t)sizeof s_arr_block;
+        }
+        snprintf(arr_name, sizeof arr_name, "deep/%0200d", 63);
+        CHECK(b_made && ext4_lookup(&fs, arr_name, &f),
+              "a directory grows a block at a time, between another "
+              "file's blocks, and its last name is found");
+        CHECK(fsck_clean(&fs, &fd),
+              "and the checker reads it through the index node its runs "
+              "need, and calls the disk clean");
+    }
+
+
+
+    /*
      * files whose last names go while something holds them: whole, on
      * the list of orphans, read through what holds them, and off the list
      * when they are forgotten, from the middle of it as well as its head.
