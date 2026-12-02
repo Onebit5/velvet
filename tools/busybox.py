@@ -19,7 +19,11 @@ source untouched, but for what this machine needs of it:
                         linux's headers stopped carrying in 6.8
 
 and it is installed, the busybox binary and a link for every one of its
-programs, as `make install` lays them out, into the directory given.
+programs, as `make install` lays them out, into the directory given,
+and beside them, in usr/lib/busybox/, busybox's own testsuite, laid out
+the way its runner looks for it: the testsuite in testsuite/, and one
+directory up from it the busybox it tests and the configuration it was
+built with, which the testsuite reads to know what to test.
 
   busybox.py OBJDIR OUTDIR CC HOSTCC CFLAGS [URL]
 """
@@ -177,6 +181,13 @@ def main(argv):
                  "install")
     if not os.path.exists(os.path.join(outdir, "bin", "busybox")):
         die("make install left no bin/busybox in %s" % outdir)
+
+    suite = os.path.join(outdir, "usr", "lib", "busybox")
+    os.makedirs(suite)
+    shutil.copytree(os.path.join(src, "testsuite"),
+                    os.path.join(suite, "testsuite"), symlinks=True)
+    shutil.copy(os.path.join(src, ".config"), os.path.join(suite, ".config"))
+    os.symlink("/bin/busybox", os.path.join(suite, "busybox"))
 
 
 if __name__ == "__main__":
