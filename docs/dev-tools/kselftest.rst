@@ -178,7 +178,8 @@ answer ``/init`` with the test's name:
 
    run which selftests? sched/wait
 
-``all`` is every test, and ``timeout=SECONDS`` gives each longer than 30.
+``all`` is every test, and ``timeout=SECONDS`` gives the tests named after
+it, up to the next one, longer than 30, and ``all`` the last one said.
 its TAP goes to the screen between whatever the kernel prints while it
 runs, which is often the part worth reading. ``none`` runs nothing and
 powers the machine off.
@@ -195,7 +196,10 @@ selftests are meant to be quick, a few seconds each, and every test gets
 
 ``/init`` kills it, and its whole group with it, and goes on to the next.
 ``--timeout`` gives the runner another limit while a test is being worked
-on; for the tests in the tree it is 30.
+on; for the tests in the tree it is 30. the few that are not quick, and
+cannot be, say how long they take in a ``settings`` file in their
+directory, a line ``timeout=SECONDS``, which the runner hands ``/init``
+before their names.
 
 a test that takes the kernel down is reported as ``# kernel panic``, with
 the first lines of the panic under it, and every test after it as not run,

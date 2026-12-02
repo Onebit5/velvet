@@ -48,6 +48,7 @@ static const int s_arr_signals[] = {
 static char s_arr_answer[ANSWER_MAX];
 static char s_arr_found[TESTS_MAX][NAME_MAX];
 static const char *s_arr_tests[TESTS_MAX];
+static long s_arr_timeouts_s[TESTS_MAX];
 static int s_i_tests;
 static long s_i_timeout_s = TIMEOUT_S;
 static const char *s_str_tests = "/selftests";
@@ -113,6 +114,7 @@ static void find_all(void)
             str_out[sz_sub] = '/';
             memcpy(str_out + sz_sub + 1, p_test->d_name, sz_test + 1);
             s_arr_tests[s_i_tests] = s_arr_found[s_i_tests];
+            s_arr_timeouts_s[s_i_tests] = s_i_timeout_s;
             s_i_tests++;
         }
         if (p_dir != NULL) {
@@ -126,8 +128,9 @@ static void find_all(void)
 
 /*
  * the answer, split into words where it is read: `all`, `none`,
- * `timeout=SECONDS` or a test's name. true with s_arr_tests filled in,
- * or false when it has to be asked again
+ * `timeout=SECONDS` or a test's name. a timeout is for the names after
+ * it, up to the next, and the last one said is all's. true with
+ * s_arr_tests filled in, or false when it has to be asked again
  */
 static bool understand(bool *p_none)
 {
@@ -136,6 +139,7 @@ static bool understand(bool *p_none)
 
     *p_none = false;
     s_i_tests = 0;
+    s_i_timeout_s = TIMEOUT_S;
     for (char *str_word = strtok_r(s_arr_answer, " \t\n", &str_save);
          str_word != NULL; str_word = strtok_r(NULL, " \t\n", &str_save)) {
         if (ksft_streq(str_word, "all")) {
@@ -162,6 +166,7 @@ static bool understand(bool *p_none)
                 say("no more than %d tests at a time\n", TESTS_MAX);
                 return false;
             }
+            s_arr_timeouts_s[s_i_tests] = s_i_timeout_s;
             s_arr_tests[s_i_tests++] = str_word;
         }
     }
@@ -232,7 +237,7 @@ static void show_threads(void)
  * one test, from its start to how it ended: its wait status, or
  * TIMED_OUT when it had to be killed
  */
-static int run(const char *str_name)
+static int run(const char *str_name, long i_timeout_s)
 {
     char arr_path[NAME_MAX * 2];
     int i_status = 0;
@@ -254,7 +259,7 @@ static int run(const char *str_name)
     setpgid(i_pid, i_pid);
     tcsetpgrp(0, i_pid);
 
-    long i_until = uptime_ms() + s_i_timeout_s * 1000;
+    long i_until = uptime_ms() + i_timeout_s * 1000;
     for (;;) {
         pid_t i_got = waitpid(i_pid, &i_status, WNOHANG);
         if (i_got == i_pid) {
@@ -428,8 +433,9 @@ int main(void)
     say("this is the kernel's own image, with its selftests and no "
         "system.\n");
     say("all, none, or names such as sched/wait, and timeout=SECONDS "
-        "for more\n");
-    say("than %d each. none runs nothing, and powers off\n", TIMEOUT_S);
+        "before\n");
+    say("the names that take more than %d each. none runs nothing, and "
+        "powers off\n", TIMEOUT_S);
     do {
         write(1, "run which selftests? ", 21);
         ssize_t i_got = read(0, s_arr_answer, sizeof s_arr_answer - 1);
@@ -450,14 +456,14 @@ int main(void)
     }
 
     for (int i_at = 0; i_at < s_i_tests; i_at++) {
-        int i_status = run(s_arr_tests[i_at]);
+        int i_status = run(s_arr_tests[i_at], s_arr_timeouts_s[i_at]);
         if (i_status == LOST) {
             say("selftests/%s ended with -1\n", s_arr_tests[i_at]);
             continue;
         }
         if (i_status == TIMED_OUT) {
             say("selftests/%s ran out of %ld seconds, and was killed\n",
-                s_arr_tests[i_at], s_i_timeout_s);
+                s_arr_tests[i_at], s_arr_timeouts_s[i_at]);
             continue;
         }
         say_ended(s_arr_tests[i_at], i_status);

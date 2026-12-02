@@ -11,8 +11,9 @@ of the console, and says on the serial port when each starts and how it
 ended. a promise the kernel keeps to a guest it keeps to everybody.
 after the last it powers the machine off.
 
-a test that never comes back is killed by /init after --timeout seconds
-and the rest still run. a test that takes the kernel down ends the run,
+a test that never comes back is killed by /init after --timeout seconds,
+or after the timeout= its directory's settings file gives the tests in
+it, and the rest still run. a test that takes the kernel down ends the run,
 because there is no kernel left to run the rest on. the whole serial log
 is kept in bin/<kernel>-kselftest.log either way.
 
@@ -248,6 +249,36 @@ def unclean(disk, first, size, kind, checker):
     return said
 
 
+def timeouts(tests, default):
+    """each test's timeout: the one the runner was given, or the longer
+    timeout= of the settings file in its directory, for the tests that
+    take longer than most"""
+    out = []
+    here = os.path.dirname(os.path.abspath(__file__))
+    for test in tests:
+        seconds = default
+        path = os.path.join(here, os.path.dirname(test), "settings")
+        if os.path.exists(path):
+            for line in open(path):
+                m = re.match(r"^timeout=(\d+)\s*$", line)
+                if m:
+                    seconds = max(default, int(m.group(1)))
+        out.append(seconds)
+    return out
+
+
+def answer(tests, seconds):
+    """what /init is told: each run of tests with one timeout, after it"""
+    words = []
+    said = None
+    for test, limit in zip(tests, seconds):
+        if limit != said:
+            words.append("timeout=%d" % limit)
+            said = limit
+        words.append(test)
+    return " ".join(words)
+
+
 def judge(output):
     """pass, or why not, from the TAP the test printed."""
     tap = [l for l in output if TAP.match(l)]
@@ -307,18 +338,22 @@ def run(kernel, archive, tests, timeout, log, disk, checker):
         print("# Totals: pass:0 fail:0")
         return 0
 
+    limits = timeouts(tests, timeout)
+    for test, limit in zip(tests, limits):
+        if limit != timeout:
+            print("# %s: timeout set to %d by its settings" % (test, limit))
     m = Machine(kernel, archive, log, disk)
     at = m.expect(QUESTION, 0, 120)
     gone = None
     if isinstance(at, int):
-        m.type("timeout=%d %s" % (timeout, " ".join(tests)))
+        m.type(answer(tests, limits))
     elif at == "panic":
         gone = "the kernel panicked before /init asked"
     else:
         gone = "the machine never got to /init's question"
 
     passed = failed = 0
-    for n, test in enumerate(tests, 1):
+    for n, (test, limit) in enumerate(zip(tests, limits), 1):
         name = "selftests: %s" % test.replace("/", ": ")
         print("# %s" % name)
         if gone:
@@ -343,7 +378,7 @@ def run(kernel, archive, tests, timeout, log, disk, checker):
                            rb"|ran out of)")
         # /init kills a test at the timeout; this is for an /init that
         # never says so
-        end = m.expect(ended, start, timeout + 15)
+        end = m.expect(ended, start, limit + 15)
         if end == "panic":
             time.sleep(1)       # the rest of the panic, for the record
             output = lines(m.since(start))
@@ -377,7 +412,7 @@ def run(kernel, archive, tests, timeout, log, disk, checker):
                                          % told.group(2).decode()))
             failed += 1
         elif told.group(1) is None:
-            print("not ok %d %s # TIMEOUT %d seconds" % (n, name, timeout))
+            print("not ok %d %s # TIMEOUT %d seconds" % (n, name, limit))
             failed += 1
         elif why or told.group(1) != b"0":
             print("not ok %d %s # %s" % (n, name, why or "exited with %s"
