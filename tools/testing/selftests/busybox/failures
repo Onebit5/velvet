@@ -1,0 +1,109 @@
+# the tests of busybox's own testsuite that pass on the build machine and
+# do not pass on this kernel, one to a line as the testsuite names it,
+# each under what it is waiting for. busybox/testsuite holds the machine
+# to every other test that passes there, and to each of these still not
+# passing here, so a fix takes its tests off the list with it.
+
+# utimensat is not here, so touch fails with ENOSYS on every file it is
+# given, and a test that makes its files with touch fails at the first.
+# 0.4.15 brings it. the ones about hard links wait for 0.4.15's link as
+# well, once touch makes their files
+cp-a-preserves-links
+cp-copies-empty-file
+cp-d-files-to-dir
+cp-dir-create-dir
+cp-dir-existing-dir
+cp-does-not-copy-unreadable-file
+cp-files-to-dir
+cp-follows-links
+cp-parents
+cp-preserves-hard-links
+cp-preserves-links
+cp-preserves-source-file
+cpio restores suid/sgid bits
+find -type f
+find -exec exitcode 1
+find -exec exitcode 2
+find -exec exitcode 3
+find -exec exitcode 4
+gzip-accepts-multiple-files
+gzip-removes-original-file
+ls unicode test with codepoints limited to 767
+ls symlink_to_dir
+md5sum-verifies-non-binary-file
+mv-files-to-dir
+mv-files-to-dir-2
+mv-follows-links
+mv-moves-empty-file
+mv-moves-file
+mv-moves-hardlinks
+mv-moves-symlinks
+mv-moves-unreadable-files
+mv-preserves-hard-links
+mv-preserves-links
+mv-refuses-mv-dir-to-subdir
+mv-removes-source-file
+rm-removes-file
+tar-archives-multiple-files
+tar-complains-about-missing-file
+tar-extracts-file
+tar-extracts-from-standard-input
+tar-extracts-multiple-files
+tar-handles-cz-options
+tar-handles-empty-include-and-non-empty-exclude-list
+tar-handles-exclude-and-extract-lists
+tar-handles-multiple-X-options
+tar-handles-nested-exclude
+touch-creates-file
+touch-does-not-create-file
+touch-touches-files-after-non-existent-file
+tree single file
+tree nested directories and files
+tree multiple directories
+
+# link is -EPERM: a file here has one name. 0.4.15 brings hard links.
+# cp -RH reaches one file through a directory and a link to it, and
+# links the second copy to the first; cpio and tar make again the links
+# an archive holds
+cp -RH
+cp -RHP
+cpio extracts zero-sized hardlinks
+cpio extracts zero-sized hardlinks 2
+cpio extracts in existing directory
+du-l-works
+ln-creates-hard-links
+ln-force-creates-hard-links
+tar hardlinks and repeated files
+tar hardlinks mode
+tar symlinks mode
+tar --overwrite
+tar Symlinks and hardlinks coexist
+
+# a rename onto a name something already has is refused, with -EXDEV,
+# where it has to replace it in one step. sed -i writes the file anew
+# beside the old and renames it over, and patch does the same and does
+# not look at what rename said, so the old file stays as it was, or as
+# the empty file patch made to name a new one. not fixed yet
+patch with old_file == new_file
+patch with nonexistent old_file
+patch -R with nonexistent old_file
+patch FILE PATCH
+patch at the beginning
+patch creates new file
+patch internal buffering bug?
+sed append autoinserts newline 3
+sed match EOF inline
+sed -i with address modifies all files, not only first
+sed -i finishes ranges correctly
+sed /regex/,+N{...} -i works
+sed /regex/,+0{...} -i works
+sed /regex/,+0<cmd> -i works
+
+# a read from a device with no position stops at 4096 bytes, which is
+# right of a pipe or a terminal and not of /dev/zero, which has as many
+# as are asked for, so dd bs=16k or bs=1M copies a block of 4 KiB.
+# mount.tests makes its image that way, mkfs.minix refuses one of 4 KiB,
+# and the file ends there, before its second test. not fixed yet
+du-h-works
+tail: -c +N with largish N
+mount bind+rshared

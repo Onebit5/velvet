@@ -114,7 +114,8 @@ and with no disk they stay where they were, under ``/selftests``. the
 disk's own root holds busybox, installed the way busybox installs
 itself, ``/bin/busybox`` and a link for each of its programs in
 ``/bin``, ``/sbin``, ``/usr/bin`` and ``/usr/sbin``, so ``/bin/sh`` is
-its shell. it has an e1000 too, on qemu's own network, with its dhcp
+its shell, and its own testsuite in ``/usr/lib/busybox``, as its runner
+lays it out. it has an e1000 too, on qemu's own network, with its dhcp
 server and its router at 10.0.2.2, and the interface is down and has no
 address until a test says otherwise; one that brings it up puts it back
 down.
@@ -139,6 +140,28 @@ leaves them out. ``busybox`` is the one directory that is not a
 subsystem: its tests run busybox, built for linux and not touched, on
 the kernel, and what they find is what a program written elsewhere
 finds here.
+
+``busybox/testsuite`` is busybox's own testsuite, the one its release
+ships, and is held to what the build machine makes of it.
+``busybox/host.py`` runs the suite on the build machine first, while
+the disk is made, in a chroot of the tree the disk takes busybox from,
+made in a user namespace, as root of it, with the environment the test
+gives it on the machine, ``PATH`` and ``HOME`` and nothing else; the
+results go on the disk beside the suite. on the machine the test runs
+it again, as root, and every test of it that passed on the build
+machine has to pass here, but those written down in
+``busybox/failures``, each with what it is waiting for above it, and
+each of those has to still not pass here and pass there, so the list
+is never longer than what is so. a test the suite does not get as far
+as here has not passed. a test that fails on the build machine fails
+for the tree rather than the kernel, and is counted and left, and one
+only the machine runs, which a test does when the machine is what it
+asks for, has nothing to be held to. it is the one long test, about
+half an hour on qemu with no kvm, which ``busybox/settings`` allows it;
+``TARGETS`` without ``busybox`` leaves it out. a build machine that
+allows no unprivileged user namespace cannot make the disk, and says
+so: on ubuntu that is ``kernel.apparmor_restrict_unprivileged_userns``,
+which ci sets to 0.
 
 the runner can also be called on its own, on a kernel and an archive
 this tree built, with the tests named one by one:
@@ -199,7 +222,7 @@ selftests are meant to be quick, a few seconds each, and every test gets
 on; for the tests in the tree it is 30. the few that are not quick, and
 cannot be, say how long they take in a ``settings`` file in their
 directory, a line ``timeout=SECONDS``, which the runner hands ``/init``
-before their names.
+before their names: ``busybox/settings`` for busybox's own testsuite.
 
 a test that takes the kernel down is reported as ``# kernel panic``, with
 the first lines of the panic under it, and every test after it as not run,

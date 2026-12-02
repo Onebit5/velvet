@@ -250,8 +250,8 @@ SELFTEST_BINS := $(addprefix $(BINDIR)/selftests/,$(SELFTESTS))
 # the tests of what only root may do. each goes on the medium so that only
 # root may run it, which is how /init knows to run it as root rather than
 # as its guest; every other test anyone may run
-SELFTEST_ROOT := fs/blockdev fs/fatorphan fs/fatsweep fs/fsck fs/mknod \
-                 fs/mount fs/opens fs/root net/dhcp
+SELFTEST_ROOT := busybox/testsuite fs/blockdev fs/fatorphan fs/fatsweep \
+                 fs/fsck fs/mknod fs/mount fs/opens fs/root net/dhcp
 
 # the tests written to say the same on any kernel with the interface
 # this one has: threads, futexes, posix_spawn, what a process has had of
@@ -390,6 +390,15 @@ $(BUSYBOX): $(SELFTEST_DIR)/busybox/release.mk tools/busybox.py
 	@python3 tools/busybox.py $(OBJROOT)/busybox $(BUSYBOX_ROOT) \
 		'$(MUSL_GCC)' '$(HOSTCC)' '$(MACHINE_CPU)' '$(BUSYBOX_URL)'
 
+# and its own testsuite, which busybox.py installs beside it, run here
+# in a chroot of the same tree: what the build machine says of each test,
+# which busybox/testsuite holds the machine to, but for the ones in
+# busybox/failures
+BUSYBOX_HOST := $(BINDIR)/busybox-host.txt
+
+$(BUSYBOX_HOST): $(BUSYBOX) $(SELFTEST_DIR)/busybox/host.py
+	@python3 $(SELFTEST_DIR)/busybox/host.py $(BUSYBOX_ROOT) $@
+
 # the disk, which is a real filesystem rather than an archive: built out
 # of whatever is in base/diskroot/, with busybox installed on it the way
 # it installs itself, the programs linked against musl's shared library
@@ -409,10 +418,15 @@ $(BUSYBOX): $(SELFTEST_DIR)/busybox/release.mk tools/busybox.py
 # so a disk made before this file last changed is made again
 $(DISK): $(T)/mkext4 tools/mkfat.py tools/mkdisk.py $(MACHINE_LOADER) \
          $(MACHINE_DYNAMIC) $(MACHINE_NATIVE) $(BUSYBOX) GNUmakefile \
+         $(BUSYBOX_HOST) $(SELFTEST_DIR)/busybox/failures \
          $(shell find base/diskroot -type f 2>/dev/null)
 	@rm -rf $(BINDIR)/diskroot
 	@cp -r base/diskroot $(BINDIR)/diskroot
 	@cp -a $(BUSYBOX_ROOT)/. $(BINDIR)/diskroot/
+	@install -m 0644 $(BUSYBOX_HOST) \
+		$(BINDIR)/diskroot/usr/lib/busybox/host.txt
+	@install -m 0644 $(SELFTEST_DIR)/busybox/failures \
+		$(BINDIR)/diskroot/usr/lib/busybox/failures
 	@mkdir -p $(BINDIR)/diskroot/bin $(BINDIR)/diskroot/lib
 	@install -m 0755 $(MACHINE_DYNAMIC) $(MACHINE_NATIVE) \
 		$(BINDIR)/diskroot/bin/
