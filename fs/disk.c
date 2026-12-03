@@ -1030,8 +1030,22 @@ bool disk_rename(size_t which, const char *from, const char *to)
         return false;
     }
     uint64_t flags = enter();
+    /*
+     * a name that is taken loses the file that had it, which something
+     * may hold: held, it is kept, an orphan, as an unlink keeps one
+     */
     if (m->kind == DISK_EXT4) {
-        bool b_ok = ext4_rename(&m->ext, below(from), below(to));
+        struct ext4_file moved, taken;
+        bool b_two = ext4_lookup_nofollow(&m->ext, below(to), &taken)
+                     && ext4_lookup_nofollow(&m->ext, below(from), &moved)
+                     && moved.ino != taken.ino;
+        struct held *p_taken = b_two ? *held_at(which, taken.ino) : NULL;
+        bool b_ok = (p_taken != NULL)
+                    ? ext4_rename_keep(&m->ext, below(from), below(to))
+                    : ext4_rename(&m->ext, below(from), below(to));
+        if (b_ok && p_taken != NULL) {
+            p_taken->b_orphan = true;
+        }
         leave(flags);
         return b_ok;
     }
@@ -1039,13 +1053,28 @@ bool disk_rename(size_t which, const char *from, const char *to)
      * on fat the record of the name moves, and a hold on the file goes
      * with it, so an open after the rename is the same file as one
      * before it, and a write through either corrects the record the
-     * name is in now
+     * name is in now. onto a name that is taken, the record that had it
+     * is the moved file's from then on, and a hold on the file it was
+     * the record of forgets where its name was
      */
-    struct fat32_file f;
+    struct fat32_file f, taken;
+    memset(&f, 0, sizeof f);
     struct held *p_held = fat32_lookup(&m->fat, below(from), &f)
                           ? *held_named(which, f.entry_sector, f.entry_offset)
                           : NULL;
-    bool ok = fat32_rename(&m->fat, below(from), below(to));
+    struct held *p_taken =
+        (fat32_lookup(&m->fat, below(to), &taken)
+         && (taken.entry_sector != f.entry_sector
+             || taken.entry_offset != f.entry_offset))
+        ? *held_named(which, taken.entry_sector, taken.entry_offset) : NULL;
+    bool ok = (p_taken != NULL)
+              ? fat32_rename_keep(&m->fat, below(from), below(to))
+              : fat32_rename(&m->fat, below(from), below(to));
+    if (ok && p_taken != NULL) {
+        p_taken->b_orphan = true;
+        p_taken->u_sector = 0;
+        p_taken->u_offset = 0;
+    }
     if (ok && p_held != NULL && fat32_lookup(&m->fat, below(to), &f)) {
         p_held->u_sector = f.entry_sector;
         p_held->u_offset = f.entry_offset;

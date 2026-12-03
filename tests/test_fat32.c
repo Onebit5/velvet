@@ -606,8 +606,66 @@ int main(int argc, char **argv)
     CHECK(fat32_lookup(&fs, "notes/moved.txt", &f), "and found where it went");
     CHECK(f.first_cluster == same_cluster, "still the same clusters");
 
-    CHECK(!fat32_rename(&fs, "notes/moved.txt", "motd.txt"),
-          "renaming onto a name already taken is refused");
+    /*
+     * onto a name that is taken: the record that has it becomes the moved
+     * file's, and the chain of the one that had it is freed, or kept for
+     * one something holds. a file for a file, and an empty directory for
+     * a directory
+     */
+    {
+        static char s_arr_old[3000];
+        memset(s_arr_old, 'o', sizeof s_arr_old);
+        struct fat32_file taken, mover;
+        uint32_t u_used_before, u_used_after, u_total;
+        CHECK(fat32_create(&fs, "taken.txt", &taken)
+              && fat32_write(&fs, &taken, 0, s_arr_old, sizeof s_arr_old)
+                 == (int64_t)sizeof s_arr_old
+              && fat32_create(&fs, "mover.txt", &mover)
+              && fat32_write(&fs, &mover, 0, "moved\n", 6) == 6
+              && fat32_usage(&fs, &u_used_before, &u_total),
+              "a name is taken, and another file is made");
+        CHECK(fat32_rename(&fs, "mover.txt", "taken.txt")
+              && fat32_lookup(&fs, "taken.txt", &f)
+              && f.first_cluster == mover.first_cluster && f.size == 6
+              && !fat32_lookup(&fs, "mover.txt", &f),
+              "a file renamed onto the taken name has it, in its record");
+        CHECK(fat32_usage(&fs, &u_used_after, &u_total)
+              && u_used_after + (sizeof s_arr_old + 511) / 512
+                 == u_used_before,
+              "and the chain of the file that had it is free");
+
+        struct fat32_file held, keeper;
+        CHECK(fat32_create(&fs, "held.txt", &held)
+              && fat32_write(&fs, &held, 0, s_arr_old, sizeof s_arr_old)
+                 == (int64_t)sizeof s_arr_old
+              && fat32_create(&fs, "keeper.txt", &keeper)
+              && fat32_usage(&fs, &u_used_before, &u_total)
+              && fat32_rename_keep(&fs, "keeper.txt", "held.txt")
+              && fat32_usage(&fs, &u_used_after, &u_total)
+              && u_used_after == u_used_before,
+              "one renamed onto a name a held file has keeps its chain");
+        CHECK(fat32_free_chain(&fs, held.first_cluster)
+              && fat32_usage(&fs, &u_used_after, &u_total)
+              && u_used_after + (sizeof s_arr_old + 511) / 512
+                 == u_used_before,
+              "until it is given back");
+
+        CHECK(fat32_mkdir(&fs, "empty-dir") && fat32_mkdir(&fs, "full-dir")
+              && fat32_create(&fs, "full-dir/in.txt", &fresh)
+              && fat32_mkdir(&fs, "mover-dir")
+              && fat32_create(&fs, "mover-dir/inside.txt", &fresh),
+              "directories are made, one empty, two not");
+        CHECK(!fat32_rename(&fs, "mover-dir", "full-dir")
+              && !fat32_rename(&fs, "taken.txt", "empty-dir")
+              && !fat32_rename(&fs, "mover-dir", "taken.txt"),
+              "a directory is not renamed onto one with names in it, nor "
+              "a file onto a directory, nor a directory onto a file");
+        CHECK(fat32_rename(&fs, "mover-dir", "empty-dir")
+              && fat32_lookup(&fs, "empty-dir/inside.txt", &f)
+              && !fat32_lookup(&fs, "mover-dir", &f),
+              "a directory renamed onto an empty one has its name");
+
+    }
     CHECK(!fat32_rename(&fs, "nothing.txt", "x.txt"),
           "and renaming what is not there does nothing");
 

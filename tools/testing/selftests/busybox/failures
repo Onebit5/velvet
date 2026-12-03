@@ -79,26 +79,6 @@ tar symlinks mode
 tar --overwrite
 tar Symlinks and hardlinks coexist
 
-# a rename onto a name something already has is refused, with -EXDEV,
-# where it has to replace it in one step. sed -i writes the file anew
-# beside the old and renames it over, and patch does the same and does
-# not look at what rename said, so the old file stays as it was, or as
-# the empty file patch made to name a new one. not fixed yet
-patch with old_file == new_file
-patch with nonexistent old_file
-patch -R with nonexistent old_file
-patch FILE PATCH
-patch at the beginning
-patch creates new file
-patch internal buffering bug?
-sed append autoinserts newline 3
-sed match EOF inline
-sed -i with address modifies all files, not only first
-sed -i finishes ranges correctly
-sed /regex/,+N{...} -i works
-sed /regex/,+0{...} -i works
-sed /regex/,+0<cmd> -i works
-
 # a read from a device with no position stops at 4096 bytes, which is
 # right of a pipe or a terminal and not of /dev/zero, which has as many
 # as are asked for, so dd bs=16k or bs=1M copies a block of 4 KiB.

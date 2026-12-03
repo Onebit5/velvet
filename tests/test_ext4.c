@@ -589,8 +589,67 @@ int main(void)
           "and it can move to another directory");
     CHECK(ext4_lookup(&fs, "notes/moved.txt", &f), "arriving there");
     CHECK(f.ino == same_ino, "still the same inode");
-    CHECK(!ext4_rename(&fs, "notes/moved.txt", "hello.txt"),
-          "but not onto a name already taken");
+
+    /*
+     * onto a name that is taken: what had it loses it, in the same
+     * transaction, freed, or kept as an orphan while something holds it,
+     * a file for a file and an empty directory for a directory
+     */
+    {
+        static uint8_t s_arr_old[3000];
+        memset(s_arr_old, 'o', sizeof s_arr_old);
+        struct ext4_file taken, mover, held, kept;
+        CHECK(ext4_create(&fs, "taken.txt", 0644, 0, 0, &taken)
+              && ext4_write(&fs, &taken, 0, s_arr_old, sizeof s_arr_old)
+                 == (int64_t)sizeof s_arr_old
+              && ext4_create(&fs, "mover.txt", 0644, 0, 0, &mover)
+              && ext4_write(&fs, &mover, 0, "moved\n", 6) == 6,
+              "a name is taken, and another file is made");
+        uint32_t u_free = fs.free_blocks;
+        uint32_t u_free_inodes = fs.free_inodes;
+        CHECK(ext4_rename(&fs, "mover.txt", "taken.txt")
+              && ext4_lookup(&fs, "taken.txt", &f) && f.ino == mover.ino
+              && f.size == 6 && !ext4_lookup(&fs, "mover.txt", &f),
+              "a file renamed onto the taken name has it");
+        CHECK(fs.free_inodes == u_free_inodes + 1
+              && fs.free_blocks > u_free && fsck_clean(&fs, &fd),
+              "and the file that had it is freed, and the disk is clean");
+
+        CHECK(ext4_create(&fs, "held.txt", 0644, 0, 0, &held)
+              && ext4_write(&fs, &held, 0, s_arr_old, sizeof s_arr_old)
+                 == (int64_t)sizeof s_arr_old
+              && ext4_create(&fs, "keeper.txt", 0644, 0, 0, &kept)
+              && ext4_rename_keep(&fs, "keeper.txt", "held.txt")
+              && ext4_lookup(&fs, "held.txt", &f) && f.ino == kept.ino,
+              "one renamed onto a name a held file has takes it");
+        uint8_t arr_got[sizeof s_arr_old];
+        CHECK(fs.u_last_orphan == held.ino
+              && ext4_read(&fs, &held, 0, arr_got, sizeof arr_got)
+                 == (int64_t)sizeof arr_got
+              && memcmp(arr_got, s_arr_old, sizeof arr_got) == 0
+              && fsck_clean(&fs, &fd),
+              "and the held one is an orphan, still read through what "
+              "holds it");
+        CHECK(ext4_forget(&fs, held.ino) && fs.u_last_orphan == 0
+              && fsck_clean(&fs, &fd),
+              "until it is forgotten");
+
+        CHECK(ext4_mkdir(&fs, "empty-dir", 0755, 0, 0)
+              && ext4_mkdir(&fs, "full-dir", 0755, 0, 0)
+              && ext4_create(&fs, "full-dir/in.txt", 0644, 0, 0, &f)
+              && ext4_mkdir(&fs, "mover-dir", 0755, 0, 0)
+              && ext4_create(&fs, "mover-dir/inside.txt", 0644, 0, 0, &f),
+              "directories are made, one empty, two not");
+        CHECK(!ext4_rename(&fs, "mover-dir", "full-dir")
+              && !ext4_rename(&fs, "taken.txt", "empty-dir")
+              && !ext4_rename(&fs, "mover-dir", "taken.txt"),
+              "a directory is not renamed onto one with names in it, nor "
+              "a file onto a directory, nor a directory onto a file");
+        CHECK(ext4_rename(&fs, "mover-dir", "empty-dir")
+              && ext4_lookup(&fs, "empty-dir/inside.txt", &f)
+              && !ext4_lookup(&fs, "mover-dir", &f) && fsck_clean(&fs, &fd),
+              "a directory renamed onto an empty one has its name");
+    }
 
 
     {

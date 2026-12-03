@@ -2866,7 +2866,15 @@ bool ext4_rmdir(struct ext4 *fs, const char *path)
     return ok;
 }
 
-static bool ext4_rename_locked(struct ext4 *fs, const char *from, const char *to)
+/*
+ * a name moved, onto one that may be taken. what had it loses that name,
+ * as an unlink takes one: its count comes down, and at none it is freed,
+ * or kept as an orphan with b_keep, for a file something holds. both in
+ * the one transaction the rename is, so the name is the old file's or
+ * the new one's, whenever the machine stops, and never nobody's
+ */
+static bool ext4_rename_locked(struct ext4 *fs, const char *from,
+                               const char *to, bool b_keep)
 {
     if (!fs->mounted || fs->write == NULL) {
         return false;
@@ -2895,7 +2903,18 @@ static bool ext4_rename_locked(struct ext4 *fs, const char *from, const char *to
 
     struct dirent_at exists;
     if (dir_find(fs, to_inode, to_leaf, &exists)) {
-        return false;       /* the new name is taken */
+        if (exists.ino == ino) {
+            return true;    /* two names of one file: nothing moves */
+        }
+        /* a directory replaces only an empty one, and a file a file */
+        uint8_t moved[256];
+        if (!read_inode(fs, ino, moved)
+            || !drop_name(fs, to,
+                          (rd16(moved) & EXT4_S_IFMT) == EXT4_S_IFDIR,
+                          b_keep)
+            || !read_inode(fs, to_dir, to_inode)) {
+            return false;
+        }
     }
 
     /* the new name first, then the old one struck out. */
@@ -2920,9 +2939,17 @@ static bool ext4_rename_locked(struct ext4 *fs, const char *from, const char *to
 bool ext4_rename(struct ext4 *fs, const char *from, const char *to)
 {
     jbd_begin(&fs->journal);
-    bool ok = ext4_rename_locked(fs, from, to);
+    bool ok = ext4_rename_locked(fs, from, to, false);
     jbd_commit(&fs->journal);
     return ok;
+}
+
+bool ext4_rename_keep(struct ext4 *fs, const char *from, const char *to)
+{
+    jbd_begin(&fs->journal);
+    bool b_ok = ext4_rename_locked(fs, from, to, true);
+    jbd_commit(&fs->journal);
+    return b_ok;
 }
 
 

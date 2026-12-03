@@ -1621,7 +1621,48 @@ bool fat32_free_chain(struct fat32 *fs, uint32_t u_cluster)
     return fs->mounted && fs->write != NULL && free_chain(fs, u_cluster);
 }
 
-bool fat32_rename(struct fat32 *fs, const char *from, const char *to)
+/*
+ * a name that is taken, given to another file: the record that has it
+ * is rewritten in place to say what the moved file's says, its kind, its
+ * times, its first cluster and its length, keeping the eleven bytes of
+ * the name and their case, so the long name in front of it still names
+ * it. that is one sector written, and whenever the machine stops, the
+ * name is the old file's or the moved one's, never nobody's. the moved
+ * file's own record goes after it, and the old file's chain last, freed,
+ * or with b_keep, for a file something holds, left as unlink_keep leaves
+ * one. a file replaces a file, and a directory only an empty one
+ */
+static bool replace(struct fat32 *fs, const struct fat32_file *p_moved,
+                    const struct fat32_file *p_taken, bool b_keep)
+{
+    struct fat32_file ignored;
+    uint8_t arr_moved[32];
+
+    if (p_taken->entry_sector == p_moved->entry_sector
+        && p_taken->entry_offset == p_moved->entry_offset) {
+        return true;
+    }
+    if (p_taken->is_dir != p_moved->is_dir
+        || (p_taken->is_dir
+            && fat32_readdir(fs, p_taken->first_cluster, 0, &ignored))
+        || !read_sector(fs, p_moved->entry_sector, fs->scratch)) {
+        return false;
+    }
+    memcpy(arr_moved, &fs->scratch[p_moved->entry_offset], 32);
+    if (!read_sector(fs, p_taken->entry_sector, fs->scratch)) {
+        return false;
+    }
+    uint8_t *p_entry = &fs->scratch[p_taken->entry_offset];
+    p_entry[11] = arr_moved[11];
+    memcpy(p_entry + 13, arr_moved + 13, 32 - 13);
+    return write_sector(fs, p_taken->entry_sector, fs->scratch)
+           && strike_out(fs, p_moved)
+           && (b_keep || p_taken->first_cluster == 0
+               || free_chain(fs, p_taken->first_cluster));
+}
+
+static bool rename_locked(struct fat32 *fs, const char *from, const char *to,
+                          bool b_keep)
 {
     if (!fs->mounted || fs->write == NULL) {
         return false;
@@ -1658,7 +1699,7 @@ bool fat32_rename(struct fat32 *fs, const char *from, const char *to)
 
     struct fat32_file clash;
     if (find_in(fs, dir.first_cluster, name, &clash)) {
-        return false;       /* something is already called that */
+        return replace(fs, &f, &clash, b_keep);
     }
 
     struct name_slots slots;
@@ -1683,6 +1724,16 @@ bool fat32_rename(struct fat32 *fs, const char *from, const char *to)
 
     /* and only now let the old name go. */
     return strike_out(fs, &f);
+}
+
+bool fat32_rename(struct fat32 *fs, const char *from, const char *to)
+{
+    return rename_locked(fs, from, to, false);
+}
+
+bool fat32_rename_keep(struct fat32 *fs, const char *from, const char *to)
+{
+    return rename_locked(fs, from, to, true);
 }
 
 

@@ -223,8 +223,15 @@ bool ext4_forget(struct ext4 *fs, uint32_t u_ino);
  */
 int64_t ext4_free_orphans(struct ext4 *fs);
 
-/* a name moves; the file does not. */
+/*
+ * a name moves; the file does not. onto a name that is taken, what had
+ * it loses it, in the same transaction, the way an unlink takes a name:
+ * a file for a file, and an empty directory for a directory. the file
+ * that lost it is freed, or with ext4_rename_keep(), for one something
+ * holds, kept as an orphan, as ext4_unlink_keep() keeps one
+ */
 bool ext4_rename(struct ext4 *fs, const char *from, const char *to);
+bool ext4_rename_keep(struct ext4 *fs, const char *from, const char *to);
 
 bool ext4_chmod(struct ext4 *fs, const char *path, uint32_t mode);
 bool ext4_chown(struct ext4 *fs, const char *path, uint32_t uid, uint32_t gid);

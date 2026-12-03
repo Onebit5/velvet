@@ -153,6 +153,11 @@ void disk_let_go(size_t sz_which, uint32_t u_hold);
  */
 void disk_refresh(size_t sz_which, struct disk_entry *p_entry);
 
+/*
+ * a name moved, onto one that may be taken: the file that had it loses
+ * it, freed, or kept as an orphan while something holds it, as
+ * disk_unlink would. a file replaces a file, a directory an empty one
+ */
 bool disk_rename(size_t which, const char *from, const char *to);
 
 bool disk_chmod(size_t which, const char *path, uint32_t mode);

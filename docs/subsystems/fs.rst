@@ -79,7 +79,10 @@ descriptor that remembered a file but not which of two disks it was on would
 read the right offset out of the wrong disk, which is the sort of bug that
 looks like a corrupt file. a rename from one mount to another is *refused*
 rather than quietly turned into a copy and a delete wearing a rename's name,
-because a rename that copies is not a rename.
+because a rename that copies is not a rename. it is refused with EXDEV,
+which is what a program takes as its cue to do the copy itself, and is
+the answer to that and to nothing else: a directory with names in it is
+ENOTEMPTY, and a failure of the filesystem's EIO.
 
 every call that touches a file says which of the two disks it means
 (``DISK_ROOT`` or ``DISK_WORK``). the alternative was a second copy of each
@@ -783,7 +786,16 @@ where each hangs in the namespace is the namespace's to say.
     from the end, an append, and the write back of a shared mapping
 
 ``bool disk_rename(size_t which, const char *from, const char *to);``
-    give a file another name, possibly in another directory.
+    give a file another name, possibly in another directory. onto a name
+    that is taken, the file that had it loses it, as an unlink would take
+    it, freed, or kept as an orphan while something holds it, a file for a
+    file and an empty directory for a directory. on ext4 that is the same
+    transaction as the rename, so the name is the old file's or the new
+    one's whenever the machine stops. on fat the record that has the name
+    is rewritten in place to be the moved file's, one sector, and the old
+    file's chain is freed after: what a stop leaves is one of the two
+    files under the name, and at worst the moved one under its old name
+    as well, or a chain no name reaches, which the next mount frees.
 
 ``bool disk_chmod(size_t which, const char *path, uint32_t mode);``
     all of these answer false on a fat disk, and say so rather than pretending to have worked.

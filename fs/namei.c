@@ -340,6 +340,33 @@ int64_t sys_unlinkat(int i_dirfd, uint64_t u_path, int i_flags)
     return vfs_unlink(arr_path) ? 0 : -EIO;
 }
 
+/*
+ * the directory a name is, or would be, in, which is on the filesystem
+ * that keeps the name
+ */
+static bool dir_of(const char *str_path, struct vfs_file *p_dir)
+{
+    char arr_dir[PATH_MAX];
+    char arr_name[PATH_MAX];
+
+    return path_split(str_path, arr_dir, sizeof arr_dir, arr_name,
+                      sizeof arr_name)
+           && path_lookup(arr_dir, true, p_dir) == 0;
+}
+
+/* a directory with a name in it besides its dot and its dotdot */
+static bool has_names(const char *str_path)
+{
+    struct vfs_file entry;
+
+    for (size_t sz_at = 0; vfs_readdir(str_path, sz_at, &entry); sz_at++) {
+        if (strcmp(entry.name, ".") != 0 && strcmp(entry.name, "..") != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int64_t sys_renameat2(int i_olddir, uint64_t u_old, int i_newdir,
                       uint64_t u_new, uint32_t u_flags)
 {
@@ -378,6 +405,20 @@ int64_t sys_renameat2(int i_olddir, uint64_t u_old, int i_newdir,
     if (strcmp(arr_from, arr_to) == 0) {
         return 0;
     }
+    if (b_exists && to.is_dir && has_names(arr_to)) {
+        return -ENOTEMPTY;
+    }
+    /*
+     * a name moves only within the filesystem that keeps it, and moved
+     * further it is a copy, which is what a program told EXDEV does. any
+     * other failure is one, and not that
+     */
+    struct vfs_file dir_from;
+    struct vfs_file dir_to;
+    if (!dir_of(arr_from, &dir_from) || !dir_of(arr_to, &dir_to)
+        || dir_from.kind != dir_to.kind || dir_from.mount != dir_to.mount) {
+        return -EXDEV;
+    }
     i_why = may_make(arr_from, false);
     if (i_why == 0) {
         i_why = may_make(arr_to, false);
@@ -385,7 +426,7 @@ int64_t sys_renameat2(int i_olddir, uint64_t u_old, int i_newdir,
     if (i_why < 0) {
         return i_why;
     }
-    return vfs_rename(arr_from, arr_to) ? 0 : -EXDEV;
+    return vfs_rename(arr_from, arr_to) ? 0 : -EIO;
 }
 
 int64_t sys_symlinkat(uint64_t u_target, int i_dirfd, uint64_t u_path)

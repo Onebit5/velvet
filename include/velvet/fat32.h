@@ -129,9 +129,13 @@ bool fat32_free_chain(struct fat32 *fs, uint32_t u_cluster);
 /*
  * rename, or move: a new entry pointing at the same clusters, and then
  * the old one struck out. no data is copied, because the file never
- * moves. only the name does
+ * moves. only the name does. onto a name that is taken, the record that
+ * has it is rewritten to be the moved file's, and the chain of the file
+ * that had it freed, or with fat32_rename_keep(), for a file something
+ * holds, kept for fat32_free_chain()
  */
 bool fat32_rename(struct fat32 *fs, const char *from, const char *to);
+bool fat32_rename_keep(struct fat32 *fs, const char *from, const char *to);
 
 bool fat32_usage(struct fat32 *fs, uint32_t *used, uint32_t *total);
 
