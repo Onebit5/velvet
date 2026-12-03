@@ -593,7 +593,9 @@ int main(void)
     /*
      * onto a name that is taken: what had it loses it, in the same
      * transaction, freed, or kept as an orphan while something holds it,
-     * a file for a file and an empty directory for a directory
+     * a file for a file and an empty directory for a directory. and a
+     * directory moved to another parent names it in its .., and the
+     * parents' counts follow it, which the checker holds them to
      */
     {
         static uint8_t s_arr_old[3000];
@@ -649,6 +651,16 @@ int main(void)
               && ext4_lookup(&fs, "empty-dir/inside.txt", &f)
               && !ext4_lookup(&fs, "mover-dir", &f) && fsck_clean(&fs, &fd),
               "a directory renamed onto an empty one has its name");
+        CHECK(ext4_rename(&fs, "empty-dir", "full-dir/moved-dir")
+              && ext4_lookup(&fs, "full-dir/moved-dir/inside.txt", &f)
+              && fsck_clean(&fs, &fd),
+              "and moved into another, names it in its .., and the counts "
+              "of both parents follow it");
+        CHECK(ext4_rename(&fs, "full-dir/moved-dir", "notes/moved-dir")
+              && ext4_mkdir(&fs, "notes/last-dir", 0755, 0, 0)
+              && ext4_rename(&fs, "notes/moved-dir", "notes/last-dir")
+              && fsck_clean(&fs, &fd),
+              "from one directory to another, and onto an empty one there");
     }
 
 

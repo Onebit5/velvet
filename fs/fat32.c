@@ -1661,6 +1661,27 @@ static bool replace(struct fat32 *fs, const struct fat32_file *p_moved,
                || free_chain(fs, p_taken->first_cluster));
 }
 
+/*
+ * a directory's .. made to name the directory it is in now, 0 for the
+ * root, as mkdir writes it. its second record, where mkdir puts it, and
+ * a directory not laid out that way is not written into
+ */
+static bool point_up(struct fat32 *fs, uint32_t u_dir, uint32_t u_parent)
+{
+    uint64_t u_lba = cluster_lba(fs, u_dir);
+    if (!cluster_ok(fs, u_dir) || !read_sector(fs, u_lba, fs->scratch)) {
+        return false;
+    }
+    uint8_t *p_up = &fs->scratch[32];
+    if (memcmp(p_up, "..         ", 11) != 0) {
+        return false;
+    }
+    uint32_t u_to = (u_parent == fs->root_cluster) ? 0 : u_parent;
+    wr16(&p_up[20], (uint16_t)(u_to >> 16));
+    wr16(&p_up[26], (uint16_t)(u_to & 0xffff));
+    return write_sector(fs, u_lba, fs->scratch);
+}
+
 static bool rename_locked(struct fat32 *fs, const char *from, const char *to,
                           bool b_keep)
 {
@@ -1697,9 +1718,16 @@ static bool rename_locked(struct fat32 *fs, const char *from, const char *to,
         return false;
     }
 
+    /*
+     * a directory moved names where it is now in its .., last, so a
+     * machine that stops part of the way leaves a stale .. and never a
+     * name on nothing
+     */
     struct fat32_file clash;
     if (find_in(fs, dir.first_cluster, name, &clash)) {
-        return replace(fs, &f, &clash, b_keep);
+        return replace(fs, &f, &clash, b_keep)
+               && (!f.is_dir || point_up(fs, f.first_cluster,
+                                         dir.first_cluster));
     }
 
     struct name_slots slots;
@@ -1723,7 +1751,8 @@ static bool rename_locked(struct fat32 *fs, const char *from, const char *to,
     }
 
     /* and only now let the old name go. */
-    return strike_out(fs, &f);
+    return strike_out(fs, &f)
+           && (!f.is_dir || point_up(fs, f.first_cluster, dir.first_cluster));
 }
 
 bool fat32_rename(struct fat32 *fs, const char *from, const char *to)

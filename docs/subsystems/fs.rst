@@ -796,6 +796,10 @@ where each hangs in the namespace is the namespace's to say.
     file's chain is freed after: what a stop leaves is one of the two
     files under the name, and at worst the moved one under its old name
     as well, or a chain no name reaches, which the next mount frees.
+    a directory moved to another directory names that one in its .., on
+    ext4 in the same transaction, with the link the .. is moved from the
+    old parent's count to the new one's, and on fat last, so a stop
+    leaves a stale .. rather than a name on nothing.
 
 ``bool disk_chmod(size_t which, const char *path, uint32_t mode);``
     all of these answer false on a fat disk, and say so rather than pretending to have worked.

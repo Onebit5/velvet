@@ -609,8 +609,8 @@ int main(int argc, char **argv)
     /*
      * onto a name that is taken: the record that has it becomes the moved
      * file's, and the chain of the one that had it is freed, or kept for
-     * one something holds. a file for a file, and an empty directory for
-     * a directory
+     * one something holds. a file for a file, an empty directory for a
+     * directory, and a directory moved names where it is now in its ..
      */
     {
         static char s_arr_old[3000];
@@ -665,6 +665,22 @@ int main(int argc, char **argv)
               && !fat32_lookup(&fs, "mover-dir", &f),
               "a directory renamed onto an empty one has its name");
 
+        struct fat32_file parent, moved;
+        uint8_t arr_sector[512];
+        CHECK(fat32_rename(&fs, "empty-dir", "full-dir/moved-dir")
+              && fat32_lookup(&fs, "full-dir", &parent)
+              && fat32_lookup(&fs, "full-dir/moved-dir", &moved)
+              && img_read(&fd, fs.first_data_sector
+                               + (uint64_t)(moved.first_cluster - 2)
+                                 * fs.sectors_per_cluster, 1, arr_sector)
+              && memcmp(arr_sector + 32, "..         ", 11) == 0
+              && ((uint32_t)arr_sector[32 + 20]
+                  | (uint32_t)arr_sector[32 + 21] << 8) << 16
+                 == (parent.first_cluster & 0xffff0000u)
+              && ((uint32_t)arr_sector[32 + 26]
+                  | (uint32_t)arr_sector[32 + 27] << 8)
+                 == (parent.first_cluster & 0xffffu),
+              "and one moved into another names it in its ..");
     }
     CHECK(!fat32_rename(&fs, "nothing.txt", "x.txt"),
           "and renaming what is not there does nothing");

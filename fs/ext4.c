@@ -2866,6 +2866,31 @@ bool ext4_rmdir(struct ext4 *fs, const char *path)
     return ok;
 }
 
+/* the entry a directory has at `where` made to name another inode */
+static bool dir_repoint(struct ext4 *fs, uint8_t *dir_inode,
+                        const struct dirent_at *p_where, uint32_t u_ino)
+{
+    bool b_changed = false;
+    uint32_t u_block = map_block(fs, dir_inode, p_where->block_index, false,
+                                 &b_changed);
+    if (u_block == 0 || !read_block(fs, u_block, fs->scratch)) {
+        return false;
+    }
+    wr32(fs->scratch + p_where->offset, u_ino);
+    return write_block(fs, u_block, fs->scratch);
+}
+
+/* an inode's count of names, moved by i_by */
+static bool links_by(struct ext4 *fs, uint32_t u_ino, int i_by)
+{
+    uint8_t arr_inode[256];
+    if (!read_inode(fs, u_ino, arr_inode)) {
+        return false;
+    }
+    wr16(arr_inode + 26, (uint16_t)(rd16(arr_inode + 26) + i_by));
+    return write_inode(fs, u_ino, arr_inode);
+}
+
 /*
  * a name moved, onto one that may be taken. what had it loses that name,
  * as an unlink takes one: its count comes down, and at none it is freed,
@@ -2929,10 +2954,24 @@ static bool ext4_rename_locked(struct ext4 *fs, const char *from,
     if (!read_inode(fs, from_dir, from_inode)) {
         return false;
     }
-    if (!dir_find(fs, from_inode, from_leaf, &at)) {
+    if (!dir_find(fs, from_inode, from_leaf, &at)
+        || !dir_remove(fs, from_inode, &at)) {
         return false;
     }
-    return dir_remove(fs, from_inode, &at);
+
+    /*
+     * a directory moved to another parent names that one in its .., and
+     * the link that is goes from the old parent's count to the new one's
+     */
+    uint8_t moved[256];
+    struct dirent_at up;
+    if (from_dir == to_dir || !read_inode(fs, ino, moved)
+        || (rd16(moved) & EXT4_S_IFMT) != EXT4_S_IFDIR) {
+        return true;
+    }
+    return dir_find(fs, moved, "..", &up)
+           && dir_repoint(fs, moved, &up, to_dir)
+           && links_by(fs, from_dir, -1) && links_by(fs, to_dir, 1);
 }
 
 /* one thing a caller asked for is one transaction, however many blocks it turns into. */
