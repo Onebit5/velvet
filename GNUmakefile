@@ -260,7 +260,7 @@ SELFTEST_ROOT := busybox/testsuite fs/blockdev fs/fatorphan fs/fatsweep \
 # the host target of make kselftest runs them as programs on the machine
 # the build is on as well, and each saying ok there is the check that
 # what they ask is answered the same on both
-SELFTEST_BOTH := fs/procself fs/procstat fs/ps mm/meminfo mm/shared \
+SELFTEST_BOTH := fs/procself fs/procstat fs/ps fs/rename mm/meminfo mm/shared \
                  sched/futex sched/pthread sched/robust sched/script \
                  sched/spawn sched/usage
 
