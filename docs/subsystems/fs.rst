@@ -1195,7 +1195,10 @@ it can be tested without one.
     working out what a name means.
 
 ``bool path_resolve(const char *cwd, const char *path, char *out, size_t size);``
-    flatten `path`, read relative to `cwd`, into `out`.
+    flatten `path`, read relative to `cwd`, into `out`, a name at a time
+    and with a .. taking it back a name: as long and as deep as `size`
+    has room for, with any one name as long as PATH_NAME_MAX, 255 bytes,
+    which is as long as a name ext4 or fat keeps.
 
 ``bool path_split(const char *path, char *dir, size_t dir_size, char *name, size_t name_size);``
     the directory containing `path`, and the last component of it.

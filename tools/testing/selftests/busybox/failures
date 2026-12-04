@@ -28,7 +28,6 @@ find -exec exitcode 3
 find -exec exitcode 4
 gzip-accepts-multiple-files
 gzip-removes-original-file
-ls unicode test with codepoints limited to 767
 ls symlink_to_dir
 md5sum-verifies-non-binary-file
 mv-files-to-dir
