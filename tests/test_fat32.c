@@ -681,6 +681,13 @@ int main(int argc, char **argv)
                   | (uint32_t)arr_sector[32 + 27] << 8)
                  == (parent.first_cluster & 0xffffu),
               "and one moved into another names it in its ..");
+        CHECK(fat32_mkdir(&fs, "full-dir/moved-dir/deeper")
+              && !fat32_rename(&fs, "full-dir/moved-dir",
+                               "full-dir/moved-dir/deeper/x")
+              && !fat32_rename(&fs, "full-dir/moved-dir",
+                               "full-dir/moved-dir/x")
+              && fat32_lookup(&fs, "full-dir/moved-dir/inside.txt", &f),
+              "and never into itself, or anywhere under itself");
     }
     CHECK(!fat32_rename(&fs, "nothing.txt", "x.txt"),
           "and renaming what is not there does nothing");

@@ -2880,6 +2880,32 @@ static bool dir_repoint(struct ext4 *fs, uint8_t *dir_inode,
     return write_block(fs, u_block, fs->scratch);
 }
 
+/*
+ * whether u_dir is u_top or a directory under it: up from u_dir by ..,
+ * to the root, no further than there are inodes, so a loop of .. that a
+ * broken disk could hold is not walked for ever. one that cannot be
+ * walked is taken to be under it, which refuses the move
+ */
+static bool is_under(struct ext4 *fs, uint32_t u_dir, uint32_t u_top)
+{
+    uint8_t arr_inode[256];
+    struct dirent_at up;
+    for (uint32_t u_steps = 0; u_steps < fs->inodes_count; u_steps++) {
+        if (u_dir == u_top) {
+            return true;
+        }
+        if (u_dir == EXT4_ROOT_INO) {
+            return false;
+        }
+        if (!read_inode(fs, u_dir, arr_inode)
+            || !dir_find(fs, arr_inode, "..", &up)) {
+            return true;
+        }
+        u_dir = up.ino;
+    }
+    return true;
+}
+
 /* an inode's count of names, moved by i_by */
 static bool links_by(struct ext4 *fs, uint32_t u_ino, int i_by)
 {
@@ -2923,6 +2949,18 @@ static bool ext4_rename_locked(struct ext4 *fs, const char *from,
     uint8_t to_inode[256];
     char to_leaf[EXT4_NAME_MAX + 1];
     if (!split_parent(fs, to, &to_dir, to_inode, to_leaf)) {
+        return false;
+    }
+
+    /*
+     * a directory is not moved under itself, which the walk up from
+     * where it would go, by .., finds before the root if it is, however
+     * the path to there was spelled
+     */
+    uint8_t moving[256];
+    if (from_dir != to_dir && read_inode(fs, ino, moving)
+        && (rd16(moving) & EXT4_S_IFMT) == EXT4_S_IFDIR
+        && is_under(fs, to_dir, ino)) {
         return false;
     }
 

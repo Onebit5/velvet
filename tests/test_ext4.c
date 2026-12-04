@@ -661,6 +661,12 @@ int main(void)
               && ext4_rename(&fs, "notes/moved-dir", "notes/last-dir")
               && fsck_clean(&fs, &fd),
               "from one directory to another, and onto an empty one there");
+        CHECK(ext4_mkdir(&fs, "notes/last-dir/deeper", 0755, 0, 0)
+              && !ext4_rename(&fs, "notes/last-dir", "notes/last-dir/deeper/x")
+              && !ext4_rename(&fs, "notes/last-dir", "notes/last-dir/x")
+              && ext4_lookup(&fs, "notes/last-dir/inside.txt", &f)
+              && fsck_clean(&fs, &fd),
+              "and never into itself, or anywhere under itself");
     }
 
 

@@ -803,7 +803,10 @@ where each hangs in the namespace is the namespace's to say.
     a directory moved to another directory names that one in its .., on
     ext4 in the same transaction, with the link the .. is moved from the
     old parent's count to the new one's, and on fat last, so a stop
-    leaves a stale .. rather than a name on nothing.
+    leaves a stale .. rather than a name on nothing. and never into
+    itself or under itself, which would take it and all it holds off the
+    tree: renameat2 says EINVAL when the paths say so, and ext4 and fat
+    each walk up by .. from where it would go, whatever the path was.
 
 ``bool disk_chmod(size_t which, const char *path, uint32_t mode);``
     all of these answer false on a fat disk, and say so rather than pretending to have worked.

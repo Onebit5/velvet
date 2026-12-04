@@ -409,6 +409,15 @@ int64_t sys_renameat2(int i_olddir, uint64_t u_old, int i_newdir,
         return -ENOTEMPTY;
     }
     /*
+     * a directory moved into itself, or under itself, would take itself
+     * and all it holds off the tree, with nothing left that names it
+     */
+    size_t sz_from = strlen(arr_from);
+    if (from.is_dir && strncmp(arr_to, arr_from, sz_from) == 0
+        && arr_to[sz_from] == '/') {
+        return -EINVAL;
+    }
+    /*
      * a name moves only within the filesystem that keeps it, and moved
      * further it is a copy, which is what a program told EXDEV does. any
      * other failure is one, and not that

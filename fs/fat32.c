@@ -1682,6 +1682,32 @@ static bool point_up(struct fat32 *fs, uint32_t u_dir, uint32_t u_parent)
     return write_sector(fs, u_lba, fs->scratch);
 }
 
+/*
+ * whether the directory at u_dir is the one at u_top or under it: up
+ * from it by each directory's .., which says 0 for the root, no further
+ * than there are clusters. one whose .. cannot be read is taken to be
+ * under it, which refuses the move
+ */
+static bool is_under(struct fat32 *fs, uint32_t u_dir, uint32_t u_top)
+{
+    for (uint32_t u_steps = 0; u_steps <= fs->cluster_count; u_steps++) {
+        if (u_dir == u_top) {
+            return true;
+        }
+        if (u_dir == 0 || u_dir == fs->root_cluster) {
+            return false;
+        }
+        if (!cluster_ok(fs, u_dir)
+            || !read_sector(fs, cluster_lba(fs, u_dir), fs->scratch)
+            || memcmp(&fs->scratch[32], "..         ", 11) != 0) {
+            return true;
+        }
+        u_dir = ((uint32_t)rd16(&fs->scratch[32 + 20]) << 16)
+                | rd16(&fs->scratch[32 + 26]);
+    }
+    return true;
+}
+
 static bool rename_locked(struct fat32 *fs, const char *from, const char *to,
                           bool b_keep)
 {
@@ -1723,6 +1749,11 @@ static bool rename_locked(struct fat32 *fs, const char *from, const char *to,
      * machine that stops part of the way leaves a stale .. and never a
      * name on nothing
      */
+    /* a directory is not moved under itself, however that was spelled */
+    if (f.is_dir && is_under(fs, dir.first_cluster, f.first_cluster)) {
+        return false;
+    }
+
     struct fat32_file clash;
     if (find_in(fs, dir.first_cluster, name, &clash)) {
         return replace(fs, &f, &clash, b_keep)
