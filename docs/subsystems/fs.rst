@@ -190,7 +190,11 @@ the end and swallows what is written; ``zero``, which reads as zeroes;
 and ``ptmx``, which makes a pty each time it is opened, and ``pts``, an
 empty directory for devpts to be mounted on, since nothing can make one
 in /dev. each is a file with operations of its own, and like /proc
-nothing under /dev is stored anywhere. devpts lists ``ptmx`` again and
+nothing under /dev is stored anywhere. ``null``, ``zero``, ``full`` and
+the random two have a position that a seek leaves at 0, as they have on
+any system, and a file with a position is read a chunk at a time until
+the read has all it asked for, so a read of a MiB of zeroes is a MiB,
+where a pipe's or a terminal's is what there is. devpts lists ``ptmx`` again and
 ``N`` for each pty whose master is open, the slave's device, 136 and N,
 and the pty is gone from it the moment its master closes.
 

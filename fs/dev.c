@@ -71,24 +71,45 @@ static int64_t random_write(struct file *p_file, const void *p_buf,
     return (int64_t)sz_len;
 }
 
+/*
+ * a seek on any of these goes nowhere and says so: the position is 0,
+ * as it is on any system. having a position at all is also what a read
+ * of zero, full or random is given every byte it asked for by, a chunk
+ * at a time, as a file's is: a read of what has none, a pipe or a
+ * terminal, is given the one chunk there is and comes back, and these
+ * always have more. dd if=/dev/zero bs=1M was 4 KiB
+ */
+static int64_t nowhere_seek(struct file *p_file, int64_t i_offset,
+                            int i_whence)
+{
+    (void)i_offset;
+    (void)i_whence;
+    p_file->u_pos = 0;
+    return 0;
+}
+
 static const struct file_operations null_ops = {
     .read = null_read,
     .write = sink_write,
+    .seek = nowhere_seek,
 };
 
 static const struct file_operations zero_ops = {
     .read = zero_read,
     .write = sink_write,
+    .seek = nowhere_seek,
 };
 
 static const struct file_operations full_ops = {
     .read = zero_read,
     .write = full_write,
+    .seek = nowhere_seek,
 };
 
 static const struct file_operations random_ops = {
     .read = random_read,
     .write = random_write,
+    .seek = nowhere_seek,
 };
 
 /*

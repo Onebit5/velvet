@@ -40,7 +40,7 @@ int main(void)
     struct stat st;
 
     ksft_print_header();
-    ksft_set_plan(8);
+    ksft_set_plan(9);
 
     bool b_null = false;
     bool b_tty = false;
@@ -67,6 +67,28 @@ int main(void)
     ksft_test_result(read_all("/dev/zero", arr_a, sizeof arr_a) == 64
                      && all_zero(arr_a, sizeof arr_a),
                      "zero reads as zeroes\n");
+
+    /* one read, as dd makes, of more than any buffer a read goes through */
+    static char s_arr_big[1 << 20];
+    int i_zero = open("/dev/zero", O_RDONLY);
+    int i_rand = open("/dev/urandom", O_RDONLY);
+    memset(s_arr_big, 7, sizeof s_arr_big);
+    ksft_test_result(i_zero >= 0
+                     && read(i_zero, s_arr_big, sizeof s_arr_big)
+                        == (ssize_t)sizeof s_arr_big
+                     && all_zero(s_arr_big, sizeof s_arr_big)
+                     && i_rand >= 0
+                     && read(i_rand, s_arr_big, sizeof s_arr_big)
+                        == (ssize_t)sizeof s_arr_big
+                     && lseek(i_zero, 100, SEEK_SET) == 0,
+                     "and a read of a MiB of zero or urandom is a MiB, and "
+                     "a seek on one stays at 0\n");
+    if (i_zero >= 0) {
+        close(i_zero);
+    }
+    if (i_rand >= 0) {
+        close(i_rand);
+    }
 
     ksft_test_result(read_all("/dev/urandom", arr_a, sizeof arr_a) == 64
                      && read_all("/dev/urandom", arr_b, sizeof arr_b) == 64
