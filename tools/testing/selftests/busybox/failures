@@ -1,13 +1,21 @@
 # the tests of busybox's own testsuite that pass on the build machine and
 # do not pass on this kernel, one to a line as the testsuite names it,
-# each under what it is waiting for. busybox/testsuite holds the machine
-# to every other test that passes there, and to each of these still not
-# passing here, so a fix takes its tests off the list with it.
+# each under what it waits for. busybox/testsuite holds the machine to
+# every other test that passes there, and to each of these still not
+# passing here, so whatever brings what one waits for takes it off.
+#
+# each is a decision. what it waits for is an entry of the roadmap after
+# 0.4.11, and that entry ends with the tests below that wait for it
+# passing here; 0.4.11 is busybox running here, with every bug its tests
+# found in what is here fixed. what each one waits for was found by
+# running it again with a touch that makes files and sets no times: on
+# the build machine every test below passes that way, and here each
+# fails for what its section says and nothing else.
 
-# utimensat is not here, so touch fails with ENOSYS on every file it is
-# given, and a test that makes its files with touch fails at the first.
-# 0.4.15 brings it. the ones about hard links wait for 0.4.15's link as
-# well, once touch makes their files
+# utimensat, which touch sets a file's times with, is not here, so touch
+# fails with ENOSYS, and a test that makes its files with touch fails at
+# the first. with a touch that sets no times, each of these passes here.
+# a file's times are 0.4.15's, with the rest of what a file is
 cp-a-preserves-links
 cp-copies-empty-file
 cp-d-files-to-dir
@@ -17,7 +25,6 @@ cp-does-not-copy-unreadable-file
 cp-files-to-dir
 cp-follows-links
 cp-parents
-cp-preserves-hard-links
 cp-preserves-links
 cp-preserves-source-file
 cpio restores suid/sgid bits
@@ -35,10 +42,8 @@ mv-files-to-dir-2
 mv-follows-links
 mv-moves-empty-file
 mv-moves-file
-mv-moves-hardlinks
 mv-moves-symlinks
 mv-moves-unreadable-files
-mv-preserves-hard-links
 mv-preserves-links
 mv-refuses-mv-dir-to-subdir
 mv-removes-source-file
@@ -60,10 +65,16 @@ tree single file
 tree nested directories and files
 tree multiple directories
 
-# link is -EPERM: a file here has one name. 0.4.15 brings hard links.
-# cp -RH reaches one file through a directory and a link to it, and
-# links the second copy to the first; cpio and tar make again the links
-# an archive holds
+# touch, as above, and then a second name for a file, which link, -EPERM
+# here, makes. both are 0.4.15's
+cp-preserves-hard-links
+mv-moves-hardlinks
+mv-preserves-hard-links
+
+# link is -EPERM: a file here has one name. cp -RH reaches one file
+# through a directory and a link to it, and links the second copy to the
+# first; cpio and tar make again the links an archive holds. hard links
+# are 0.4.15's
 cp -RH
 cp -RHP
 cpio extracts zero-sized hardlinks
