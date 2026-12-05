@@ -2,12 +2,12 @@
 
 velvet's plan, from 0.4.0 on, the release that made the kernel a project
 of its own. a number below 0.4.0 anywhere in this document is a version
-from before then, and [CHANGELOG.md](CHANGELOG.md) says where that history
-is kept.
+from before then, and the changelog this tree kept up to 0.4.10,
+`git show v0.4.10:CHANGELOG.md`, says where that history is kept.
 
 what follows is a lot of small steps rather than one heroic one. each
 entry below should be a version on its own: buildable, bootable, and worth
-a paragraph in the changelog. the numbers run without gaps.
+a release of its own. the numbers run without gaps.
 
 this is the kernel's plan and only the kernel's. accounts, passwords,
 logins, shells, libraries, installers and every program a person uses

@@ -113,8 +113,10 @@ and one page per subsystem under [`docs/subsystems/`](docs/subsystems/index.rst)
 [net](docs/subsystems/net.rst), [lib](docs/subsystems/lib.rst),
 [tools](docs/subsystems/tools.rst).
 
-the kernel's history from 0.4.0 on is [CHANGELOG.md](CHANGELOG.md), which also says where
-the history before that is kept.
+the kernel's history is its [releases](https://github.com/Onebit5/velvet/releases), each
+with the pull requests it was made of. up to 0.4.10 it was a changelog in the tree, still
+there at that tag, `git show v0.4.10:CHANGELOG.md`, which also says where the history
+before 0.4.0 is kept.
 
 ## naming
 

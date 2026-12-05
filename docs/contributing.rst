@@ -149,9 +149,8 @@ the body
    say what changed and why, not how; the diff is the how. a typo fix can
    skip it. a one-line change to the allocator that took an afternoon to
    find the *reason* for cannot: the reason is the whole value of the
-   commit. `CHANGELOG.md <../CHANGELOG.md>`_ is a hundred of these telling
-   one story, and it is the model for how much context is worth writing
-   down.
+   commit. ``git log`` is a couple of hundred of these telling one story,
+   and it is the model for how much context is worth writing down.
 
 no functional change
    optional. a commit that changes nothing a program or a user sees may

@@ -17,8 +17,8 @@ the pages under `subsystems/ <subsystems/index.rst>`_ are *about the code*.
 one page per subsystem, saying what it is for and what it decided.
 
 the short version of the machine is in `README.md <../README.md>`_; where it
-is going is `ROADMAP.md <../ROADMAP.md>`_, and where it has been is
-`CHANGELOG.md <../CHANGELOG.md>`_.
+is going is `ROADMAP.md <../ROADMAP.md>`_, and where it has been is its
+`releases <https://github.com/Onebit5/velvet/releases>`_.
 
 start here
 ----------
@@ -81,7 +81,8 @@ other files
 
 - `README.md <../README.md>`_. what the kernel is, in one screen.
 - `ROADMAP.md <../ROADMAP.md>`_. what it will be, version by version.
-- `CHANGELOG.md <../CHANGELOG.md>`_. what it has been.
+- `the releases <https://github.com/Onebit5/velvet/releases>`_. what it has
+  been, version by version, and the pull requests each was made of.
 - `LICENSE <../LICENSE>`_.
 - `sources.mk <../sources.mk>`_. what the kernel is made of, for any build.
 - `.github/workflows/ci.yml <../.github/workflows/ci.yml>`_. what CI runs.

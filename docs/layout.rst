@@ -44,7 +44,6 @@ at a glance
     docs/              this
     GNUmakefile        the build, and the version at the top of it
     ROADMAP.md         where it is going
-    CHANGELOG.md       where it has been
 
 the subsystems
 --------------
