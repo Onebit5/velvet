@@ -54,34 +54,23 @@ and a checker need, since 0.4.7 terminals the way such a program asks
 for them, a pty among them, and fifos, since 0.4.8 threads, made the way
 a thread library makes them and waiting on futexes, and a child
 posix_spawn makes in its parent's memory, since 0.4.9 a `/proc` laid
-out the way such a program reads it, and since 0.4.10 a program linked
+out the way such a program reads it, since 0.4.10 a program linked
 against a shared libc, started by the loader it names, scripts, and
-memory shared between processes.
+memory shared between processes, and since 0.4.11 busybox, built static
+for linux and not touched, held to what its own tests say on linux, on a
+tree that builds the kernel and nothing more.
 
 that is fewer than half of the calls linux answers on x86_64, and the
 series does not end until it is all of them, and the files beside them,
-so that any program built for linux runs here unchanged. somebody
-else's programs mark the way: busybox first, then the programs each
-entry below names, copied off a linux machine and not touched, and at
-the end the linux test project's own system call tests. the reason is
-the one every checker in this project rests on, an outside answer: the
-same binary run on both machines says, call by call, where this kernel
-differs.
-
-**0.4.11 somebody else's programs.** busybox, built static for linux and
-not touched: a shell, `ls`, `sed`, `awk` and a hundred more, each written
-against linux by people who have never heard of this machine. its own
-test suite is the check, run the same way here as on linux, and the
-difference between the two runs is the list of what is still not linux.
-and the machine it runs on is the kernel and nothing more: the tree
-builds the kernel, with no image and no loader beside it, and qemu starts
-it itself, the way a hypervisor starts a kernel, so what is under test is
-only ever the kernel. what starts it on a machine is a system's. what
-busybox's tests still find is written down in
-`tools/testing/selftests/busybox/failures`, each failure under the
-later entry it waits for, which ends with it passing.
-*ends when busybox's shell runs busybox's tests here, and every failure is
-either fixed or written down as a decision.*
+so that any program built for linux runs here unchanged. somebody else's
+programs mark the way: busybox first, then the programs each entry below
+names, copied off a linux machine and not touched, and at the end the
+linux test project's own system call tests. what busybox's tests still
+find is in `tools/testing/selftests/busybox/failures`, each under the
+entry below that brings what it waits for, and that entry ends with it
+passing. the reason is the one every checker in this project rests on,
+an outside answer: the same binary run on both machines says, call by
+call, where this kernel differs.
 
 **0.4.12 waiting the way event loops wait.** poll and select look again
 every 10 ms rather than being woken, which is correct and is a program
