@@ -76,7 +76,10 @@ difference between the two runs is the list of what is still not linux.
 and the machine it runs on is the kernel and nothing more: the tree
 builds the kernel, with no image and no loader beside it, and qemu starts
 it itself, the way a hypervisor starts a kernel, so what is under test is
-only ever the kernel. what starts it on a machine is a system's.
+only ever the kernel. what starts it on a machine is a system's. what
+busybox's tests still find is written down in
+`tools/testing/selftests/busybox/failures`, each failure under the
+later entry it waits for, which ends with it passing.
 *ends when busybox's shell runs busybox's tests here, and every failure is
 either fixed or written down as a decision.*
 
@@ -123,9 +126,12 @@ because a log the logged-in can edit is not a log. and the calls a file
 is asked about and changed with that are not here yet: `statx`,
 `openat2`, `utimensat` and the older times calls, `fallocate`,
 `fadvise64`, `readahead`, `sync_file_range`, `close_range`, `fchmodat2`,
-file handles and `cachestat`. *ends when git and tar from a linux machine
-keep a tree here with its links, its attributes and its times, as they
-keep it there.*
+file handles and `cachestat`. and names as long as linux allows them, 255
+bytes to a name and 4096 to a path, where a path here is 256 at most and
+a name of 128 bytes or more is listed short of itself. *ends when git and
+tar from a linux machine keep a tree here with its links, its attributes
+and its times, as they keep it there, and the 64 of busybox's tests
+written down as 0.4.15's pass here.*
 
 **0.4.16 watching files.** `inotify`, a descriptor that says what changed
 in the directories a program watches, and `fanotify`, the same for a
@@ -247,9 +253,11 @@ ones: the mounts, the process ids, the hostname, ipc, the network, the
 users, the cgroups and the time, made with `unshare` and `clone`'s flags
 and entered with `setns`. and the mount interface that goes with them:
 `open_tree`, `move_mount`, `fsopen`, `fsconfig`, `fsmount`, `fspick`,
-`mount_setattr`, `statmount` and `listmount`. *ends when a sandbox copied
-off a linux machine, bubblewrap, runs a shell in namespaces of its own
-here.*
+`mount_setattr`, `statmount` and `listmount`, and the old interface's
+bind mounts and the propagation of mounts between namespaces, which
+`mount` refuses here with EINVAL. *ends when a sandbox copied off a linux
+machine, bubblewrap, runs a shell in namespaces of its own here, and
+busybox's mount test written down as 0.4.26's passes here.*
 
 **0.4.27 cgroups.** the cgroup2 filesystem, a tree of groups with every
 process in one, and the controllers that hold a group to its share: cpu,
