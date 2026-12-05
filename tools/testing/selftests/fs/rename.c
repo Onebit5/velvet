@@ -7,8 +7,8 @@
  * once, a descriptor on the old one reads it still, a directory takes an
  * empty one's name and no other's, and the answers when it cannot are
  * the ones that say why. a directory moved into another names it in its
- * .., and a name moved off its filesystem is EXDEV, which a program
- * takes as its cue to copy.
+ * .., and never into itself, and a name moved off its filesystem is
+ * EXDEV, which a program takes as its cue to copy.
  */
 
 #include "../kselftest.h"
@@ -78,7 +78,7 @@ int main(void)
     struct stat st_parent;
 
     ksft_print_header();
-    ksft_set_plan(7);
+    ksft_set_plan(8);
     snprintf(s_arr_at, sizeof s_arr_at, "/tmp/rename-%d", (int)getpid());
     bool b_made = mkdir(s_arr_at, 0700) == 0;
 
@@ -124,10 +124,18 @@ int main(void)
                      "and one moved into another directory names it in "
                      "its ..\n");
 
+    ksft_test_result(b_dirs && mkdir(in("full/moved/deeper"), 0700) == 0
+                     && refused(in("full/moved"), in("full/moved/deeper/x"),
+                                EINVAL)
+                     && refused(in("full"), in("full/moved/x"), EINVAL)
+                     && reads(in("full/moved/inside"), "inside"),
+                     "a directory is not moved into itself, or under "
+                     "itself: EINVAL\n");
     ksft_test_result(b_files && refused(in("old"), "/proc/velvet-rename",
                                         EXDEV),
                      "a name moved off its filesystem is EXDEV\n");
 
+    rmdir(in("full/moved/deeper"));
     unlink(in("full/moved/inside"));
     rmdir(in("full/moved"));
     unlink(in("full/in"));
