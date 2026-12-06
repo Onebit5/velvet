@@ -10,14 +10,15 @@ done.
 how a release happens
 ---------------------
 
-#. the work for a roadmap entry is merged, with its tests, and CI is green
-   on ``master``.
+#. the work for a roadmap entry is merged, in pull requests with their
+   tests, and CI is green on ``master``.
 #. ``VERSION``, ``PATCHLEVEL`` and ``SUBLEVEL`` at the top of the
-   ``GNUmakefile`` are bumped to the new number.
-#. the ``CHANGELOG.md`` entry is added, in the roadmap's words, with the
-   parts that turned out to matter written in.
-#. the release is published on github, tagged ``vX.Y.Z``, with that changelog
-   entry as its notes.
+   ``GNUmakefile`` are bumped to the new number, and the roadmap loses the
+   entry.
+#. the release is published on github, tagged ``vX.Y.Z``. its title is the
+   number and the roadmap entry's name, and its notes are a few lines
+   saying what the version is about and every pull request it was made of.
+   what changed and why is in those, and in their commits.
 
 the tag and the release are the version. no commit in the history names it.
 
@@ -39,14 +40,15 @@ until 1.0.0 the rule that makes a number worth anything is simple:
 
 a version that only builds, or only passes its tests, is not a version. the
 number is a claim about a disk, and the claim is checked the same way
-everything else is, by the boot test in CI. that is why there are eighty-odd
+everything else is, in CI, which boots it to run the selftests and fails
+when it does not come up. that is why there are eighty-odd
 of them instead of five, and why a release is cut only when the machine it
 names has been watched to start.
 
 it has a second edge worth saying plainly: because each version boots, a
 regression can be bisected to the release that owns it. the `testing`_ page
-describes the checks; the changelog says which version introduced the thing
-that broke.
+describes the checks; the releases say which version, and which pull request
+of it, brought the thing that broke.
 
 after 1.0.0
 -----------
@@ -66,10 +68,13 @@ where a version lives
    project is public before the work is done. the roadmap also names the
    non-goals, and those are as much a part of the plan as the goals.
 
-``CHANGELOG.md <../CHANGELOG.md>``
-   the record, newest first, one entry per release, saying what changed and
-   why, not how, which is what the commit log is for. the release notes are
-   this entry, copied.
+the releases on github
+   the record, newest first, one per version: what it is about, and the
+   pull requests it was made of, which say what changed and why, and whose
+   commits say how. up to 0.4.10 the record was a changelog kept in the
+   tree, and it is still there at its last tag,
+   ``git show v0.4.10:CHANGELOG.md``, saying where the history before 0.4.0
+   is kept.
 
 the top of the ``GNUmakefile``
    the one place the version is written down, as ``VERSION``,
@@ -85,7 +90,7 @@ not the others is the kind of inconsistency that looks fine until a machine
 is asked what it is.
 
 a release that turns out to be wrong is not edited and re-tagged. the next
-one fixes it, and the changelog says so, because a changelog that gets
-quietly corrected is a changelog nobody can trust about the past.
+one fixes it, and its notes say so, because release notes that get quietly
+corrected are notes nobody can trust about the past.
 
 .. _testing: testing.rst

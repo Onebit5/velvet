@@ -17,6 +17,7 @@
 #include <velvet/part.h>
 #include <velvet/boot.h>
 #include <velvet/kprintf.h>
+#include <velvet/kmalloc.h>
 #include <uapi/velvet/errno.h>
 
 /*
@@ -52,6 +53,118 @@ static struct mount s_none = { .part = -1 };
 static struct mount *at(size_t which)
 {
     return which < DISK_MOUNTS ? &mounts[which] : &s_none;
+}
+
+/*
+ * a regular file on a disk held open, by a descriptor or by the memory
+ * of a program mapped from it, and how many times. its last name can go
+ * while it is held, and then it is an orphan: still whole on the disk,
+ * read and written through whatever holds it, and freed when the last of
+ * those lets go rather than at the unlink, as a file in memory is. freed
+ * at the unlink, it was a file anything still holding it went on writing
+ * to, into space the disk no longer called its own, and into the next
+ * file given what it had.
+ *
+ * the hold is by u_hold. on ext4 that is the inode, which is the file
+ * and which an orphan keeps. fat has no inodes: what says which file an
+ * open is, is the place of its name's record, and an orphan's place is
+ * free for the next file to be named in, so the hold is a number of its
+ * own, found by the place while the file has its name and by the number
+ * always.
+ *
+ * and the hold is the one place what every open of the file has to agree
+ * on is kept: how long it is, and on fat where its chain starts, which
+ * is all fat has of a file but its record, and an orphan has none. each
+ * open kept its own copy before, and a write through one told none of
+ * the others: an open made earlier read the file short and appended into
+ * the middle of it, and on fat an open of an empty file another had
+ * given a first cluster since gave it a second chain, and the record the
+ * first. under the lock
+ */
+struct held {
+    struct held *p_next;
+    size_t sz_slot;
+    uint32_t u_hold;
+    uint32_t u_opens;
+    bool b_orphan;
+    uint64_t u_size;
+    uint32_t u_cluster;         /* the entry's: fat's first, ext4's inode */
+    uint64_t u_sector;          /* fat: where its name's record is, or 0 */
+    uint32_t u_offset;
+};
+
+static struct held *s_p_held;
+static uint32_t s_u_fat_hold = 1;
+
+static struct held **held_at(size_t sz_slot, uint32_t u_hold)
+{
+    struct held **pp_at = &s_p_held;
+    while (*pp_at != NULL
+           && ((*pp_at)->sz_slot != sz_slot || (*pp_at)->u_hold != u_hold)) {
+        pp_at = &(*pp_at)->p_next;
+    }
+    return pp_at;
+}
+
+/* a fat file with its name, by where the name's record is */
+static struct held **held_named(size_t sz_slot, uint64_t u_sector,
+                                uint32_t u_offset)
+{
+    struct held **pp_at = &s_p_held;
+    while (*pp_at != NULL
+           && ((*pp_at)->sz_slot != sz_slot || (*pp_at)->u_sector == 0
+               || (*pp_at)->u_sector != u_sector
+               || (*pp_at)->u_offset != u_offset)) {
+        pp_at = &(*pp_at)->p_next;
+    }
+    return pp_at;
+}
+
+/*
+ * the hold on the file an entry is, or NULL when nothing holds it: by
+ * the hold the entry's open came with, or for an entry found by name, a
+ * path being truncated, by its inode on ext4, which `cluster` carries
+ * there, and by its record's place on fat
+ */
+static struct held *held_of(size_t sz_slot, const struct disk_entry *p_entry)
+{
+    if (p_entry->u_hold != 0) {
+        return *held_at(sz_slot, p_entry->u_hold);
+    }
+    return (at(sz_slot)->kind == DISK_FAT32)
+           ? *held_named(sz_slot, p_entry->entry_sector,
+                         p_entry->entry_offset)
+           : *held_at(sz_slot, p_entry->cluster);
+}
+
+/* what the hold says of the file, over what an entry remembered of it */
+static void current(const struct held *p_held, struct disk_entry *p_entry)
+{
+    if (p_held != NULL) {
+        p_entry->size = p_held->u_size;
+        p_entry->cluster = p_held->u_cluster;
+        p_entry->entry_sector = p_held->u_sector;
+        p_entry->entry_offset = p_held->u_offset;
+    }
+}
+
+/* and what a write or a truncate made of it, kept for the next */
+static void remember(struct held *p_held, const struct disk_entry *p_entry)
+{
+    if (p_held != NULL) {
+        p_held->u_size = p_entry->size;
+        p_held->u_cluster = p_entry->cluster;
+    }
+}
+
+/* an orphan nothing holds any more, freed */
+static void forget(struct mount *p_mount, const struct held *p_held)
+{
+    if (p_mount->kind == DISK_EXT4) {
+        ext4_forget(&p_mount->ext, p_held->u_hold);
+    } else {
+        fat32_free_chain(&p_mount->fat, p_held->u_cluster);
+    }
 }
 
 /* ext2 keeps seconds since 1970; fat keeps a broken-down date. */
@@ -218,6 +331,20 @@ static bool try_mount(struct mount *m, unsigned drive, uint64_t first,
         ext4_set_sync(&m->ext, ext_sync);
         ext4_start_journal(&m->ext);
 
+        /*
+         * then free what a machine that stopped left on its list of
+         * files with no name, which nothing holds any more: that machine
+         * held them, and it is gone
+         */
+        int64_t i_freed = ext4_free_orphans(&m->ext);
+        if (i_freed > 0) {
+            kprintf("mount      : %lld files the last machine still held "
+                    "with no name are freed now\n", (long long)i_freed);
+        } else if (i_freed < 0) {
+            kprintf("mount      : the list of files with no name could not "
+                    "be read to its end\n");
+        }
+
         m->kind = DISK_EXT4;
         m->ready = true;
         m->part = part;
@@ -346,6 +473,34 @@ static int part_of(unsigned drive, uint64_t first, uint64_t sectors)
     return -1;
 }
 
+/*
+ * a fat volume just mounted says it is in use, on the disk before
+ * anything else is written to it, so a machine that stops with it
+ * mounted leaves it saying so. one a machine left that way first has
+ * what that machine left no name reaching given back. the map that takes
+ * is the volume's size, so it is had before the lock and the walk made
+ * under it, the way a long write is
+ */
+static void start_fat(struct mount *p_mount)
+{
+    size_t sz_map = fat32_map_bytes(&p_mount->fat);
+    uint8_t *p_map = kmalloc(sz_map);
+    uint64_t u_flags = enter();
+    int64_t i_freed = fat32_start(&p_mount->fat, p_map,
+                                  (p_map != NULL) ? sz_map : 0);
+    bool b_synced = bcache_sync();
+    leave(u_flags);
+    kfree(p_map);
+    if (i_freed > 0) {
+        kprintf("mount      : %lld clusters the last machine left with no "
+                "name are freed now\n", (long long)i_freed);
+    } else if (i_freed < 0 || !b_synced) {
+        kprintf("mount      : the clusters the last machine left with no "
+                "name could not be looked for, and it stays marked in "
+                "use\n");
+    }
+}
+
 int disk_mount_block(const struct disk_block *p_block, enum disk_kind e_want)
 {
     uint64_t flags = enter();
@@ -376,6 +531,9 @@ int disk_mount_block(const struct disk_block *p_block, enum disk_kind e_want)
                  ? (int)i : -EINVAL;
     }
     leave(flags);
+    if (i_slot >= 0 && mounts[i_slot].kind == DISK_FAT32) {
+        start_fat(&mounts[i_slot]);
+    }
 
     if (i_slot >= 0) {
         kprintf("mount      : %s \"%s\" on %s%s\n",
@@ -386,6 +544,16 @@ int disk_mount_block(const struct disk_block *p_block, enum disk_kind e_want)
                   "is made" : "");
     }
     return i_slot;
+}
+
+/*
+ * and once everything written to a fat volume is on it, it says it was
+ * put away, which is the one write that has to come last. under the lock
+ */
+static bool put_away(struct mount *p_mount)
+{
+    return p_mount->kind != DISK_FAT32
+           || (fat32_stop(&p_mount->fat) && bcache_sync());
 }
 
 bool disk_unmount_slot(size_t which)
@@ -400,6 +568,9 @@ bool disk_unmount_slot(size_t which)
         ok = ext4_stop_journal(&m->ext);
     }
     ok = bcache_sync() && ok;
+    if (m->ready) {
+        ok = put_away(m) && ok;
+    }
     m->ready = false;
     m->part = -1;
     leave(flags);
@@ -566,14 +737,23 @@ bool disk_readdir(size_t which, const char *path, size_t index,
     return ok;
 }
 
-int64_t disk_read(size_t which, uint32_t cluster, uint64_t size,
-                  uint64_t offset, void *buf, uint64_t len)
+int64_t disk_read(size_t sz_which, const struct disk_entry *p_entry,
+                  uint64_t u_offset, void *p_buf, uint64_t u_len)
 {
-    struct mount *m = at(which);
+    struct mount *m = at(sz_which);
     if (!m->ready) {
         return -1;
     }
     uint64_t flags = enter();
+    struct disk_entry e = *p_entry;
+    current(held_of(sz_which, &e), &e);
+    if (u_offset >= e.size) {
+        leave(flags);
+        return 0;
+    }
+    if (u_len > e.size - u_offset) {
+        u_len = e.size - u_offset;
+    }
 
     int64_t n;
     if (m->kind == DISK_EXT4) {
@@ -583,20 +763,20 @@ int64_t disk_read(size_t which, uint32_t cluster, uint64_t size,
          */
         struct ext4_file f;
         memset(&f, 0, sizeof f);
-        f.ino = cluster;
-        f.size = size;
-        n = ext4_read(&m->ext, &f, offset, buf, len);
+        f.ino = e.cluster;
+        f.size = e.size;
+        n = ext4_read(&m->ext, &f, u_offset, p_buf, u_len);
     } else {
         /*
-         * a fat descriptor remembers where the file starts and how big
-         * it is, which is all fat32_read needs to find any byte of it
+         * and on fat where the file starts and how big it is, which is
+         * all fat32_read needs to find any byte of it
          */
         struct fat32_file f;
         memset(&f, 0, sizeof f);
-        f.first_cluster = cluster;
-        f.size = (uint32_t)size;
+        f.first_cluster = e.cluster;
+        f.size = (uint32_t)e.size;
         f.is_dir = false;
-        n = fat32_read(&m->fat, &f, offset, buf, len);
+        n = fat32_read(&m->fat, &f, u_offset, p_buf, u_len);
     }
     leave(flags);
     return n;
@@ -631,40 +811,42 @@ int64_t disk_write_at(size_t which, struct disk_entry *e, uint64_t offset,
     if (!m->ready || e->is_dir) {
         return -1;
     }
+    uint64_t flags = enter();
+    struct held *p_held = held_of(which, e);
+    current(p_held, e);
+    int64_t n;
     if (m->kind == DISK_EXT4) {
-        uint64_t flags = enter();
         struct ext4_file f;
         memset(&f, 0, sizeof f);
         f.ino = e->cluster;
         f.size = e->size;
-        int64_t n = ext4_write(&m->ext, &f, offset, buf, len);
-        if (n > 0) {
-            e->size = f.size;
-        }
-        leave(flags);
-        return n;
-    }
-    if (e->entry_sector == 0) {
-        return -1;
-    }
-    uint64_t flags = enter();
-
-    /* rebuild what the filesystem wants out of what the descriptor remembered. */
-    struct fat32_file f;
-    memset(&f, 0, sizeof f);
-    f.first_cluster = e->cluster;
-    f.size = (uint32_t)e->size;
-    f.is_dir = false;
-    f.attr = FAT32_ATTR_ARCHIVE;
-    f.entry_sector = e->entry_sector;
-    f.entry_offset = e->entry_offset;
-
-    int64_t n = fat32_write(&m->fat, &f, offset, buf, len);
-    if (n > 0) {
+        n = ext4_write(&m->ext, &f, offset, buf, len);
+        e->size = f.size;
+    } else {
+        /*
+         * rebuild what the filesystem wants out of what the descriptor
+         * remembered. an orphan has no record to go back to, so its
+         * write corrects none; one that is no orphan and has no record
+         * is nothing this can write. what the write made of the file is
+         * kept whatever it returns: one that ran out of room part of the
+         * way may have given an empty file its first cluster, which the
+         * record has been told of, and which the next write must not
+         * give it again
+         */
+        struct fat32_file f;
+        memset(&f, 0, sizeof f);
+        f.first_cluster = e->cluster;
+        f.size = (uint32_t)e->size;
+        f.is_dir = false;
+        f.attr = FAT32_ATTR_ARCHIVE;
+        f.entry_sector = e->entry_sector;
+        f.entry_offset = e->entry_offset;
+        n = (f.entry_sector != 0 || (p_held != NULL && p_held->b_orphan))
+            ? fat32_write(&m->fat, &f, offset, buf, len) : -1;
         e->size = f.size;
         e->cluster = f.first_cluster;
     }
-
+    remember(p_held, e);
     leave(flags);
     return n;
 }
@@ -677,6 +859,8 @@ bool disk_truncate(size_t sz_which, struct disk_entry *p_entry,
         return false;
     }
     uint64_t u_flags = enter();
+    struct held *p_held = held_of(sz_which, p_entry);
+    current(p_held, p_entry);
     bool b_ok;
     if (p_mount->kind == DISK_EXT4) {
         struct ext4_file file;
@@ -684,10 +868,9 @@ bool disk_truncate(size_t sz_which, struct disk_entry *p_entry,
         file.ino = p_entry->cluster;
         file.size = p_entry->size;
         b_ok = ext4_truncate(&p_mount->ext, &file, u_size);
-        if (b_ok) {
-            p_entry->size = file.size;
-        }
+        p_entry->size = file.size;
     } else {
+        /* an orphan's, and one cut short, the way a write's are, above */
         struct fat32_file file;
         memset(&file, 0, sizeof file);
         file.first_cluster = p_entry->cluster;
@@ -695,13 +878,13 @@ bool disk_truncate(size_t sz_which, struct disk_entry *p_entry,
         file.attr = FAT32_ATTR_ARCHIVE;
         file.entry_sector = p_entry->entry_sector;
         file.entry_offset = p_entry->entry_offset;
-        b_ok = p_entry->entry_sector != 0
+        b_ok = (file.entry_sector != 0
+                || (p_held != NULL && p_held->b_orphan))
                && fat32_truncate(&p_mount->fat, &file, u_size);
-        if (b_ok) {
-            p_entry->size = file.size;
-            p_entry->cluster = file.first_cluster;
-        }
+        p_entry->size = file.size;
+        p_entry->cluster = file.first_cluster;
     }
+    remember(p_held, p_entry);
     leave(u_flags);
     return b_ok;
 }
@@ -741,10 +924,103 @@ bool disk_unlink(size_t which, const char *path)
         return false;
     }
     uint64_t flags = enter();
-    bool ok = (m->kind == DISK_EXT4) ? ext4_unlink(&m->ext, below(path))
-                                  : fat32_unlink(&m->fat, below(path));
+    bool ok;
+    if (m->kind == DISK_EXT4) {
+        struct ext4_file f;
+        struct held *p_held =
+            ext4_lookup_nofollow(&m->ext, below(path), &f)
+            ? *held_at(which, f.ino) : NULL;
+        ok = (p_held != NULL) ? ext4_unlink_keep(&m->ext, below(path))
+                              : ext4_unlink(&m->ext, below(path));
+        if (ok && p_held != NULL) {
+            p_held->b_orphan = true;
+        }
+    } else {
+        /*
+         * a held one keeps its chain, and its hold forgets where its
+         * name was, so the next file named there is not this one
+         */
+        struct fat32_file f;
+        struct held *p_held =
+            fat32_lookup(&m->fat, below(path), &f)
+            ? *held_named(which, f.entry_sector, f.entry_offset) : NULL;
+        ok = (p_held != NULL) ? fat32_unlink_keep(&m->fat, below(path))
+                              : fat32_unlink(&m->fat, below(path));
+        if (ok && p_held != NULL) {
+            p_held->b_orphan = true;
+            p_held->u_sector = 0;
+            p_held->u_offset = 0;
+        }
+    }
     leave(flags);
     return ok;
+}
+
+bool disk_hold(size_t sz_which, const struct disk_entry *p_entry,
+               uint32_t *p_hold)
+{
+    struct mount *p_mount = at(sz_which);
+    *p_hold = 0;
+    if (!p_mount->ready) {
+        return true;
+    }
+    bool b_fat = p_mount->kind == DISK_FAT32;
+    struct held *p_new = kmalloc(sizeof *p_new);
+    uint64_t u_flags = enter();
+    struct held **pp_at = b_fat ? held_named(sz_which, p_entry->entry_sector,
+                                             p_entry->entry_offset)
+                                : held_at(sz_which, p_entry->ino);
+    if (*pp_at == NULL && p_new != NULL) {
+        *p_new = (struct held){
+            .sz_slot = sz_which,
+            .u_hold = b_fat ? s_u_fat_hold++ : p_entry->ino,
+            .u_size = p_entry->size,
+            .u_cluster = p_entry->cluster,
+            .u_sector = b_fat ? p_entry->entry_sector : 0,
+            .u_offset = b_fat ? p_entry->entry_offset : 0,
+        };
+        *pp_at = p_new;
+        p_new = NULL;
+    }
+    bool b_held = *pp_at != NULL;
+    if (b_held) {
+        (*pp_at)->u_opens++;
+        *p_hold = (*pp_at)->u_hold;
+    }
+    leave(u_flags);
+    kfree(p_new);
+    return b_held;
+}
+
+void disk_let_go(size_t sz_which, uint32_t u_hold)
+{
+    struct mount *p_mount = at(sz_which);
+    struct held *p_gone = NULL;
+    if (u_hold == 0) {
+        return;
+    }
+    uint64_t u_flags = enter();
+    struct held **pp_at = held_at(sz_which, u_hold);
+    if (*pp_at != NULL && --(*pp_at)->u_opens == 0) {
+        p_gone = *pp_at;
+        *pp_at = p_gone->p_next;
+        if (p_gone->b_orphan && p_mount->ready) {
+            forget(p_mount, p_gone);
+        }
+    }
+    leave(u_flags);
+    kfree(p_gone);
+}
+
+void disk_refresh(size_t sz_which, struct disk_entry *p_entry)
+{
+    struct mount *p_mount = at(sz_which);
+    if (!p_mount->ready) {
+        return;
+    }
+    uint64_t u_flags = enter();
+    current(held_of(sz_which, p_entry), p_entry);
+    leave(u_flags);
 }
 
 bool disk_rename(size_t which, const char *from, const char *to)
@@ -754,9 +1030,55 @@ bool disk_rename(size_t which, const char *from, const char *to)
         return false;
     }
     uint64_t flags = enter();
-    bool ok = (m->kind == DISK_EXT4)
-            ? ext4_rename(&m->ext, below(from), below(to))
-            : fat32_rename(&m->fat, below(from), below(to));
+    /*
+     * a name that is taken loses the file that had it, which something
+     * may hold: held, it is kept, an orphan, as an unlink keeps one
+     */
+    if (m->kind == DISK_EXT4) {
+        struct ext4_file moved, taken;
+        bool b_two = ext4_lookup_nofollow(&m->ext, below(to), &taken)
+                     && ext4_lookup_nofollow(&m->ext, below(from), &moved)
+                     && moved.ino != taken.ino;
+        struct held *p_taken = b_two ? *held_at(which, taken.ino) : NULL;
+        bool b_ok = (p_taken != NULL)
+                    ? ext4_rename_keep(&m->ext, below(from), below(to))
+                    : ext4_rename(&m->ext, below(from), below(to));
+        if (b_ok && p_taken != NULL) {
+            p_taken->b_orphan = true;
+        }
+        leave(flags);
+        return b_ok;
+    }
+    /*
+     * on fat the record of the name moves, and a hold on the file goes
+     * with it, so an open after the rename is the same file as one
+     * before it, and a write through either corrects the record the
+     * name is in now. onto a name that is taken, the record that had it
+     * is the moved file's from then on, and a hold on the file it was
+     * the record of forgets where its name was
+     */
+    struct fat32_file f, taken;
+    memset(&f, 0, sizeof f);
+    struct held *p_held = fat32_lookup(&m->fat, below(from), &f)
+                          ? *held_named(which, f.entry_sector, f.entry_offset)
+                          : NULL;
+    struct held *p_taken =
+        (fat32_lookup(&m->fat, below(to), &taken)
+         && (taken.entry_sector != f.entry_sector
+             || taken.entry_offset != f.entry_offset))
+        ? *held_named(which, taken.entry_sector, taken.entry_offset) : NULL;
+    bool ok = (p_taken != NULL)
+              ? fat32_rename_keep(&m->fat, below(from), below(to))
+              : fat32_rename(&m->fat, below(from), below(to));
+    if (ok && p_taken != NULL) {
+        p_taken->b_orphan = true;
+        p_taken->u_sector = 0;
+        p_taken->u_offset = 0;
+    }
+    if (ok && p_held != NULL && fat32_lookup(&m->fat, below(to), &f)) {
+        p_held->u_sector = f.entry_sector;
+        p_held->u_offset = f.entry_offset;
+    }
     leave(flags);
     return ok;
 }
@@ -827,6 +1149,25 @@ bool disk_sync(void)
     return ok;
 }
 
+
+/*
+ * the machine going down is the last close of every file on its disks.
+ * an orphan something still holds, because the program holding it has
+ * not been let go of yet, is freed with the rest of the disk rather than
+ * left whole at a link count of 0 for the next mount to find. under the
+ * lock
+ */
+static void forget_orphans(size_t sz_which)
+{
+    for (struct held *p_held = s_p_held; p_held != NULL;
+         p_held = p_held->p_next) {
+        if (p_held->sz_slot == sz_which && p_held->b_orphan) {
+            forget(&mounts[sz_which], p_held);
+            p_held->b_orphan = false;
+        }
+    }
+}
+
 /*
  * the disk is finished with: the last of what is in memory goes out,
  * and the log is closed behind it.
@@ -852,11 +1193,19 @@ bool disk_unmount(void)
      */
     for (size_t i = DISK_MOUNTS; i-- > 0;) {
         struct mount *m = &mounts[i];
+        if (m->ready) {
+            forget_orphans(i);
+        }
         if (m->ready && m->kind == DISK_EXT4 && m->ext.journal.ready) {
             ok = ext4_stop_journal(&m->ext) && ok;
         }
     }
     ok = bcache_sync() && ok;
+    for (size_t sz_at = DISK_MOUNTS; sz_at-- > 0;) {
+        if (mounts[sz_at].ready) {
+            ok = put_away(&mounts[sz_at]) && ok;
+        }
+    }
     leave(flags);
     return ok;
 }

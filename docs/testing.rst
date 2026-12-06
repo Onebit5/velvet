@@ -27,14 +27,15 @@ nothing to lock out anyway. that is what lets the real spinlocks,
 allocators and scheduler run in a test process. see `testability
 <coding-style.rst>`_ for the rule that keeps this seam alive.
 
-``make test``
--------------
+the host target
+---------------
 
-the entry point, and the first thing CI runs. no qemu, about a minute:
+the first target of ``make kselftest``, and so the first thing CI runs.
+no qemu, about half a minute, and on its own:
 
 .. code-block:: sh
 
-   make test
+   make kselftest TARGETS=host
 
 it builds and runs three kinds of thing.
 
@@ -89,11 +90,12 @@ the failing case. all of them:
    it and over the build machine's own, held against what that machine's
    kernel says of it.
 
-``tty``, ``boot``, ``hash``, ``chacha20``, ``random``
-   the terminal discipline, the boot protocol held field by field against
-   philemon's own declaration of it, crc32, and the generator behind
-   /dev/random: its cipher held to the published test vector, and bytes
-   that differ and look like they could be anything.
+``tty``, ``boot``, ``pvh``, ``hash``, ``chacha20``, ``random``
+   the terminal discipline, the boot protocol held field by field to the
+   bytes revision 1 says a loader writes, the handoff read out of a start
+   info like the one qemu gives a kernel it starts itself, crc32, and the
+   generator behind /dev/random: its cipher held to the published test
+   vector, and bytes that differ and look like they could be anything.
 
 the foreign-implementation checks
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -151,48 +153,20 @@ the static checks
 ``toolcheck``
    the C build tools against the python ones they replace.
 
-``boottest``
-------------
-
-the one that needs a machine:
-
-.. code-block:: sh
-
-   make boottest
-
-it builds the image and boots it headless in qemu on a fresh
-two-partition disk, with a blank drive beside it, and tells its ``/init``
-over the serial port to run two selftests of root's: ``fs/install``,
-which copies the medium onto the blank drive by the byte, and
-``fs/fsck``, which checks the filesystem at / with the checker built for
-the machine. then it boots the drive the machine installed itself onto,
-with nothing else to start from, and tells that one ``none``, which runs
-no selftests and powers the machine off. the serial logs are left in
-``bin/*-boottest.log`` and ``bin/*-boottest-copy.log``, and CI uploads
-them, with the boot image, when a run fails.
-
-what it checks is what the kernel can show with no system on its medium,
-from its log: the boot itself, the memory map and the allocators, the
-page tables, the archive made the root, the disk mounted and moved into
-by ``/init`` and the work filesystem beside it, the journal started,
-``/init`` asking and installing, and the shutdown. then that the
-machine powered off by itself rather than being stopped, from the host
-that both filesystems it ran on are clean by ``fsckext4`` and
-``readext4.py``, a mount, a journal and an unmount that left anything
-behind would show there, and that the checker said on the machine, with
-the root mounted, what it says on the host with the machine down, down
-to the free blocks and inodes. last, that the drive it installed boots by
-itself, all the way to ``/init``, and comes down clean. it takes seconds, because the machine ends it. ring 3 is the
-other half of the machine: the selftests below check what the kernel
-promises it, and the programs a system ships are that system's to
-check.
-
 ``kselftest``
 -------------
 
-the kernel's selftests: programs in ``tools/testing/selftests/`` that
-check from ring 3 what the kernel promises ring 3, built against the uapi
-headers alone and run on the booted image as guest.
+the one that needs a machine. the kernel's selftests: programs in
+``tools/testing/selftests/`` that check from ring 3 what the kernel
+promises ring 3, built against the uapi headers alone and run as guest
+on the kernel qemu starts, with no loader. a machine that cannot boot
+runs none of them, and one that panics anywhere fails the run, so the
+boot is checked by every run of them. after the last, the run checks
+that the machine powered itself off, and that the disk the tests used
+was left unmounted and clean, read on the build machine by
+``fsckext4`` and ``readext4.py``. the kernel is checked by what programs
+on it can see, and the programs a system ships are that system's to
+check.
 
 .. code-block:: sh
 
@@ -213,26 +187,28 @@ each suite is an ordinary binary in ``bin/tests/``:
    make bin/tests/tcp
    ./bin/tests/tcp
 
-``make test`` is still the thing to run before pushing, because it also
-runs the static checks and the foreign-implementation comparisons, and a
-suite passing on its own does not mean the tree is clean.
+``make kselftest`` is still the thing to run before pushing, because its
+host target also runs the static checks and the foreign-implementation
+comparisons, and a suite passing on its own does not mean the tree is
+clean.
 
 what CI does with all of this
 -----------------------------
 
-the workflow runs, in order: ``make test``, ``make``, ``make boottest``,
-``make kselftest``.
+the workflow runs, in order: ``make``, then ``make kselftest``, which
+runs the host suites first.
 see `ci is the gate <contributing.rst>`_ for what happens when one of them
 fails, which is: the pull request does not merge.
 
 the smoke test
 --------------
 
-`contributing`_ covers the pre-push sequence. for a hand check of a running
-machine, ``make run`` gives you the image's ``/init`` on com1 and on the
-qemu window. the version-specific things worth poking after each change
-are listed by version in `CHANGELOG.md <../CHANGELOG.md>`_. each entry is a machine that booted,
-and its sentence is what to try.
+`contributing`_ covers the pre-push sequence. for a hand check of a
+running machine, `running a test by hand
+<dev-tools/kselftest.rst#running-a-test-by-hand>`_ gives you ``/init`` on
+com1. the version-specific things worth poking after each change are in
+the `releases <https://github.com/Onebit5/velvet/releases>`_: each is a
+machine that booted, and the pull requests it lists say what to try.
 
 .. _contributing: contributing.rst
 

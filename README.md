@@ -2,36 +2,42 @@
 
 ![ci](https://github.com/Onebit5/velvet/actions/workflows/ci.yml/badge.svg)
 
-a 64-bit kernel for x86_64, written in C, booted by a bootloader of its own.
+a 64-bit kernel for x86_64, written in C, started by a bootloader of its own or by a
+hypervisor itself.
 
 built to make what happens between "power button" and "shell prompt" legible, every
 subsystem documented by why it is the way it is, and every promise to programs checked
 against another kernel's answer.
 
-it speaks linux's interface to programs, all the same: since 0.4.5 its system calls,
-its signals and the layouts it hands back are the ones a static program built for linux
-on x86_64 already expects, since 0.4.7 its terminals answer the way they expect too, and
-since 0.4.8 a program's threads are the ones its thread library makes, since 0.4.9
-its `/proc` is laid out the way programs read it, and since 0.4.10 a program linked
-against a shared libc is started by the loader it names. not linux's insides: no
-modules, no driver api. what is left, somebody else's programs running unmodified, is
-the rest of the 0.4.x series of [ROADMAP.md](ROADMAP.md), and the non-goals are at the
-top of it.
+it speaks linux's interface to programs, all the same: since 0.4.5 its system calls, its
+signals and the layouts it hands back are the ones a static program built for linux on
+x86_64 already expects, since 0.4.7 its terminals answer the way they expect too, and
+since 0.4.8 a program's threads are the ones its thread library makes, since 0.4.9 its
+`/proc` is laid out the way programs read it, since 0.4.10 a program linked against a
+shared libc is started by the loader it names, and since 0.4.11 busybox, built for linux
+and not touched, runs here, held to what its own tests say on linux. not linux's insides:
+no modules, no driver api. what is left, the rest of what somebody else's programs take
+for granted, is the rest of the 0.4.x series of [ROADMAP.md](ROADMAP.md), and the
+non-goals are at the top of it.
 
-it is a kernel and nothing more: what runs in ring 0. the loader that runs before it is
-[philemon](https://github.com/Onebit5/philemon), a project of his own, and the programs, a
-libc and a toolchain belong to whatever system is built on a release of it.
+it is a kernel and nothing more: what runs in ring 0, and the one thing this tree builds.
+what starts it is a loader that speaks its boot protocol, such as
+[philemon](https://github.com/Onebit5/philemon), a project of his own, or a hypervisor that
+starts it itself, and the programs, a libc and a toolchain belong to whatever system is
+built on a release of it.
 
-what is in here: the boot protocol, which says what a loader leaves the kernel; physical
-and virtual memory, with demand paging and copy on write, and memory shared between
-processes, a file's carried back to it; threads, processes, signals and an init; programs
-built to be loaded anywhere, the loaders they name, and scripts; smp with a scheduler on
-every core; a root in memory made of the archive the loader hands over, and mounts on it,
-moved and pivoted; fat32, and ext4 with extents and a journal; ahci, with the drives and
-their partitions as block devices, e1000, ps/2, the console and the serial line; terminals
-on the consoles and ptys, with sessions and job control, and fifos; and a tcp/ip stack,
-with an address a program sets. there is no shell in it: what the kernel has to say about
-itself is in `/proc` and the kernel log, for a program to read.
+what is in here: the boot protocol, which says what a loader leaves the kernel, and the
+entry a hypervisor starts a kernel by; physical and virtual memory, with demand paging
+and copy on write, and memory shared between processes, a file's carried back to it;
+threads, processes, signals and an init; programs built to be loaded anywhere, the
+loaders they name, and scripts; smp with a scheduler on every core; a root in memory made
+of the archive the kernel is started with, and mounts on it, moved and pivoted; fat32,
+and ext4 with extents and a journal, a file unlinked while it is open kept to its last
+close on both, and through a crash; ahci, with the drives and their partitions as block
+devices, e1000, ps/2, the console and the serial line; terminals on the consoles and
+ptys, with sessions and job control, and fifos; and a tcp/ip stack, with an address a
+program sets. there is no shell in it: what the kernel has to say about itself is in
+`/proc` and the kernel log, for a program to read.
 
 still a non-goal: being useful in any practical sense.
 
@@ -69,21 +75,15 @@ then:
 
 ```
 make lint            # the style guide, checked (whole tree, or FILES=fs/ext4.c)
-make                 # the bootable disk image, velvet.img, with philemon fetched to write it
-make run             # boot it in qemu (CPUS=4, MEM=2G)
-make test            # the host test suites and the checkers (no qemu needed)
-make boottest        # boot it, install it on a blank drive, check its root, boot the copy
-make kselftest       # run the selftests in ring 3, as guest or as root (TARGETS=sched for one)
+make                 # the kernel, bin/velvet, and nothing else
+make kselftest       # the host suites and checkers, then the selftests in ring 3 (TARGETS=sched for one)
 make kernelrelease   # print the version
 ```
 
-`make run` gives you a qemu window *and* a serial console in your terminal, and since com1 is wired into the input queue, you can type at either one. the kernel cannot tell the difference.
-
-the image this tree builds carries no programs but its selftests, a checker, and an `/init`
-that mounts the disk, moves into it and runs them, so what you get is a question: which
-selftests to run. name some, or `all`, and it runs them, as guest unless only root may, and
-powers off; `none` powers off at once. a machine with programs on it is a system built on
-this kernel.
+the selftests run on the kernel qemu starts itself, with an archive that carries no
+programs but them, a checker, and an `/init` that mounts the disk, moves into it, asks
+which selftests to run and runs them, as guest unless only root may, and powers off. a
+machine with programs on it is a system built on this kernel.
 
 another tree builds the kernel with `make -C path/to/velvet BINDIR=... OBJROOT=...
 kernel tools`; [docs/building.rst](docs/building.rst) says what each of those is
@@ -104,7 +104,7 @@ about the project and pages about the code:
 - [**code style**](docs/coding-style.rst): how to write the code, name things, comment, and handle errors; where a header lives; the TODO/FIXME convention, and `make lint`
 - [**contributing**](docs/contributing.rst): what belongs here, the workflow, commit messages, sign-off, review, patches by email, and the rule that **ci is the gate**
 - [**building**](docs/building.rst): the toolchain, every make target, running it, and building it from another tree
-- [**testing**](docs/testing.rst): the host suites, the checks against other implementations, and the boot test
+- [**testing**](docs/testing.rst): the host suites, the checks against other implementations, and the selftests
 - [**selftests**](docs/dev-tools/kselftest.rst): running them, writing one, and what a failing one means
 - [**layout**](docs/layout.rst): the source tree, the headers, and the subsystem map
 - [**releases**](docs/versioning.rst): how versions are cut, and what a release promises
@@ -117,8 +117,10 @@ and one page per subsystem under [`docs/subsystems/`](docs/subsystems/index.rst)
 [net](docs/subsystems/net.rst), [lib](docs/subsystems/lib.rst),
 [tools](docs/subsystems/tools.rst).
 
-the kernel's history from 0.4.0 on is [CHANGELOG.md](CHANGELOG.md), which also says where
-the history before that is kept.
+the kernel's history is its [releases](https://github.com/Onebit5/velvet/releases), each
+with the pull requests it was made of. up to 0.4.10 it was a changelog in the tree, still
+there at that tag, `git show v0.4.10:CHANGELOG.md`, which also says where the history
+before 0.4.0 is kept.
 
 ## naming
 

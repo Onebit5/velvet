@@ -31,6 +31,24 @@ static bool listed(const char *str_dir, const char *str_name)
     return b_found;
 }
 
+/* the inode a directory's listing gives a name, or 0 */
+static ino_t listed_as(const char *str_dir, const char *str_name)
+{
+    ino_t i_ino = 0;
+    DIR *p_dir = opendir(str_dir);
+
+    for (struct dirent *p_ent; p_dir != NULL
+                               && (p_ent = readdir(p_dir)) != NULL; ) {
+        if (ksft_streq(p_ent->d_name, str_name)) {
+            i_ino = p_ent->d_ino;
+        }
+    }
+    if (p_dir != NULL) {
+        closedir(p_dir);
+    }
+    return i_ino;
+}
+
 static ssize_t slurp(const char *str_path, char *p_buf, size_t sz_len)
 {
     int i_fd = open(str_path, O_RDONLY);
@@ -48,7 +66,7 @@ int main(void)
     struct stat st;
 
     ksft_print_header();
-    ksft_set_plan(16);
+    ksft_set_plan(18);
 
     umask(022);
     if (chdir(TMP) != 0) {
@@ -91,6 +109,23 @@ int main(void)
     ksft_test_result(listed(TMP "/dir", "moved") && listed(TMP "/dir", ".")
                      && listed(TMP "/dir", ".."),
                      "where getdents lists it, with . and ..\n");
+    struct stat st_up;
+    ksft_test_result(stat(TMP "/dir", &st) == 0 && stat(TMP, &st_up) == 0
+                     && listed_as(TMP "/dir", ".") == st.st_ino
+                     && listed_as(TMP "/dir", "..") == st_up.st_ino,
+                     "and lists . and .. by the inodes stat gives them\n");
+    /* a name longer than 63 bytes, which ext4 and fat both keep */
+    char arr_long[101];
+    memset(arr_long, 'l', 100);
+    arr_long[100] = '\0';
+    int i_long = open(arr_long, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (i_long >= 0) {
+        close(i_long);
+    }
+    ksft_test_result(i_long >= 0 && stat(arr_long, &st) == 0
+                     && listed(TMP, arr_long) && unlink(arr_long) == 0,
+                     "a name of 100 bytes is made, listed, looked at and "
+                     "taken away\n");
     ksft_test_result(rmdir("dir") == -1 && errno == ENOTEMPTY,
                      "a directory with something in it is not removed\n");
 

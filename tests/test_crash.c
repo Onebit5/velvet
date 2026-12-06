@@ -115,6 +115,23 @@ static void do_work(struct ext4 *fs)
     ext4_rename(fs, "one.txt", "sub/moved.txt");
     ext4_unlink(fs, "sub/two.txt");
     ext4_rmdir(fs, "nothing-here");
+
+    /*
+     * and two files that lose their names while something holds them,
+     * which puts them on the list of orphans: the older forgotten again,
+     * which takes it off the middle of the list, and the newer still held
+     * when the work stops, as the machine does
+     */
+    struct ext4_file held, kept;
+    if (ext4_create(fs, "held.txt", 0644, 0, 0, &held)) {
+        ext4_write(fs, &held, 0, lump, sizeof lump);
+    }
+    if (ext4_create(fs, "kept.txt", 0644, 0, 0, &kept)) {
+        ext4_write(fs, &kept, 0, lump, 3000);
+    }
+    ext4_unlink_keep(fs, "held.txt");
+    ext4_unlink_keep(fs, "kept.txt");
+    ext4_forget(fs, held.ino);
 }
 
 
@@ -163,13 +180,28 @@ static const char *survey(long stop_after, bool *clean_after_mending)
      */
     writes_left = -1;
 
-    /* and the next boot's first act is recovery, which is what a journal is for. */
+    /*
+     * and the next boot's first act is recovery, which is what a journal
+     * is for, and then the files the last machine held with no name,
+     * which it frees. a list of them still on the disk after that is one
+     * the mount did not see, whatever the checker makes of it
+     */
     {
         struct ext4 again;
         if (ext4_mount(&again, img_read, img_write, NULL)) {
             ext4_set_sync(&again, host_sync);
             ext4_start_journal(&again);
+            ext4_free_orphans(&again);
         }
+    }
+    uint32_t u_orphan = (uint32_t)image[1024 + 232]
+                        | (uint32_t)image[1024 + 233] << 8
+                        | (uint32_t)image[1024 + 234] << 16
+                        | (uint32_t)image[1024 + 235] << 24;
+    if (u_orphan != 0) {
+        snprintf(why, sizeof why, "the next boot left inode %u on the list "
+                 "of orphans", u_orphan);
+        return why;
     }
 
     /* now: what is on the disk, and can it be put right? */

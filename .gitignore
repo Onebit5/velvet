@@ -5,6 +5,5 @@ __pycache__/
 iso_root/
 *.iso
 
-# the disk image is generated, and is meant to be written to
-disk.img
+# images the tools write, here and under bin/
 *.img

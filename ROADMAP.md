@@ -2,12 +2,12 @@
 
 velvet's plan, from 0.4.0 on, the release that made the kernel a project
 of its own. a number below 0.4.0 anywhere in this document is a version
-from before then, and [CHANGELOG.md](CHANGELOG.md) says where that history
-is kept.
+from before then, and the changelog this tree kept up to 0.4.10,
+`git show v0.4.10:CHANGELOG.md`, says where that history is kept.
 
 what follows is a lot of small steps rather than one heroic one. each
 entry below should be a version on its own: buildable, bootable, and worth
-a paragraph in the changelog. the numbers run without gaps.
+a release of its own. the numbers run without gaps.
 
 this is the kernel's plan and only the kernel's. accounts, passwords,
 logins, shells, libraries, installers and every program a person uses
@@ -54,27 +54,23 @@ and a checker need, since 0.4.7 terminals the way such a program asks
 for them, a pty among them, and fifos, since 0.4.8 threads, made the way
 a thread library makes them and waiting on futexes, and a child
 posix_spawn makes in its parent's memory, since 0.4.9 a `/proc` laid
-out the way such a program reads it, and since 0.4.10 a program linked
+out the way such a program reads it, since 0.4.10 a program linked
 against a shared libc, started by the loader it names, scripts, and
-memory shared between processes.
+memory shared between processes, and since 0.4.11 busybox, built static
+for linux and not touched, held to what its own tests say on linux, on a
+tree that builds the kernel and nothing more.
 
 that is fewer than half of the calls linux answers on x86_64, and the
 series does not end until it is all of them, and the files beside them,
-so that any program built for linux runs here unchanged. somebody
-else's programs mark the way: busybox first, then the programs each
-entry below names, copied off a linux machine and not touched, and at
-the end the linux test project's own system call tests. the reason is
-the one every checker in this project rests on, an outside answer: the
-same binary run on both machines says, call by call, where this kernel
-differs.
-
-**0.4.11 somebody else's programs.** busybox, built static for linux and
-not touched: a shell, `ls`, `sed`, `awk` and a hundred more, each written
-against linux by people who have never heard of this machine. its own
-test suite is the check, run the same way here as on linux, and the
-difference between the two runs is the list of what is still not linux.
-*ends when busybox's shell runs busybox's tests here, and every failure is
-either fixed or written down as a decision.*
+so that any program built for linux runs here unchanged. somebody else's
+programs mark the way: busybox first, then the programs each entry below
+names, copied off a linux machine and not touched, and at the end the
+linux test project's own system call tests. what busybox's tests still
+find is in `tools/testing/selftests/busybox/failures`, each under the
+entry below that brings what it waits for, and that entry ends with it
+passing. the reason is the one every checker in this project rests on,
+an outside answer: the same binary run on both machines says, call by
+call, where this kernel differs.
 
 **0.4.12 waiting the way event loops wait.** poll and select look again
 every 10 ms rather than being woken, which is correct and is a program
@@ -119,9 +115,12 @@ because a log the logged-in can edit is not a log. and the calls a file
 is asked about and changed with that are not here yet: `statx`,
 `openat2`, `utimensat` and the older times calls, `fallocate`,
 `fadvise64`, `readahead`, `sync_file_range`, `close_range`, `fchmodat2`,
-file handles and `cachestat`. *ends when git and tar from a linux machine
-keep a tree here with its links, its attributes and its times, as they
-keep it there.*
+file handles and `cachestat`. and names as long as linux allows them, 255
+bytes to a name and 4096 to a path, where a path here is 256 at most and
+a name of 128 bytes or more is listed short of itself. *ends when git and
+tar from a linux machine keep a tree here with its links, its attributes
+and its times, as they keep it there, and the 64 of busybox's tests
+written down as 0.4.15's pass here.*
 
 **0.4.16 watching files.** `inotify`, a descriptor that says what changed
 in the directories a program watches, and `fanotify`, the same for a
@@ -243,9 +242,11 @@ ones: the mounts, the process ids, the hostname, ipc, the network, the
 users, the cgroups and the time, made with `unshare` and `clone`'s flags
 and entered with `setns`. and the mount interface that goes with them:
 `open_tree`, `move_mount`, `fsopen`, `fsconfig`, `fsmount`, `fspick`,
-`mount_setattr`, `statmount` and `listmount`. *ends when a sandbox copied
-off a linux machine, bubblewrap, runs a shell in namespaces of its own
-here.*
+`mount_setattr`, `statmount` and `listmount`, and the old interface's
+bind mounts and the propagation of mounts between namespaces, which
+`mount` refuses here with EINVAL. *ends when a sandbox copied off a linux
+machine, bubblewrap, runs a shell in namespaces of its own here, and
+busybox's mount test written down as 0.4.26's passes here.*
 
 **0.4.27 cgroups.** the cgroup2 filesystem, a tree of groups with every
 process in one, and the controllers that hold a group to its share: cpu,

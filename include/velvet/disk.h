@@ -63,6 +63,7 @@ struct disk_entry {
     uint32_t uid, gid;
     bool     is_symlink;
     uint32_t ino;               /* the identity. 0 where there is none */
+    uint32_t u_hold;            /* what an open of it holds it by */
     uint32_t u_type;            /* the type bits, where an inode has them */
     uint32_t u_rdev;            /* a device's number, major << 8 | minor */
 };
@@ -104,8 +105,13 @@ bool disk_lookup(size_t which, const char *path, struct disk_entry *out);
 bool disk_readdir(size_t which, const char *path, size_t index,
                   struct disk_entry *out);
 
-int64_t disk_read(size_t which, uint32_t cluster, uint64_t size,
-                  uint64_t offset, void *buf, uint64_t len);
+/*
+ * up to u_len bytes of the file an entry is, from u_offset, as long as
+ * the file is: its hold's length when it is held, which a write through
+ * any open of it has kept, and the entry's when nothing holds it
+ */
+int64_t disk_read(size_t sz_which, const struct disk_entry *p_entry,
+                  uint64_t u_offset, void *p_buf, uint64_t u_len);
 
 /* make a file if it is not there, and hand back where it lives. */
 bool disk_create(size_t which, const char *path, uint32_t u_mode,
@@ -124,6 +130,34 @@ bool disk_rmdir(size_t which, const char *path);
 
 bool disk_unlink(size_t which, const char *path);
 
+/*
+ * a regular file held open, and let go of. one unlinked while it is held
+ * keeps what it has on the disk until the last let go, which frees it,
+ * and is read and written through what holds it. the hold is by
+ * *p_hold: the inode on ext4, and on fat, which has no inodes, a number
+ * the hold gives the file, which every open of it while it has its name
+ * is given, and which goes on naming it after, when its name's place on
+ * the disk may be another file's. 0 for a file nothing is kept for.
+ * false when there was no memory to keep the count in, which is an open
+ * that fails rather than a file that can vanish under it
+ */
+bool disk_hold(size_t sz_which, const struct disk_entry *p_entry,
+               uint32_t *p_hold);
+void disk_let_go(size_t sz_which, uint32_t u_hold);
+
+/*
+ * what every open of a held file agrees on, into an entry one of them
+ * made: its length, and on fat its first cluster and where its record
+ * is now. a write through any of them keeps those in the hold, and an
+ * entry's own are what they were when it last looked
+ */
+void disk_refresh(size_t sz_which, struct disk_entry *p_entry);
+
+/*
+ * a name moved, onto one that may be taken: the file that had it loses
+ * it, freed, or kept as an orphan while something holds it, as
+ * disk_unlink would. a file replaces a file, a directory an empty one
+ */
 bool disk_rename(size_t which, const char *from, const char *to);
 
 bool disk_chmod(size_t which, const char *path, uint32_t mode);

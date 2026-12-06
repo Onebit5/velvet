@@ -49,6 +49,7 @@ struct vfs_file {
     uint32_t uid, gid;
     bool     is_symlink;
     uint32_t u_ino;         /* the inode, where a filesystem has them */
+    uint32_t u_hold;        /* what an open holds the file by, see hold */
     uint32_t u_type;        /* S_IFCHR and the rest, where a node has one */
     uint32_t u_rdev;        /* a device node's number, major << 8 | minor */
 
@@ -154,8 +155,9 @@ bool vfs_may_read(const struct vfs_file *f, int uid);
 bool vfs_writable(const struct vfs_file *f);
 
 /*
- * a node's size brought up to date, for one that may have been written
- * through another open file since it was looked up
+ * a node's size, and on fat where its chain starts and where its record
+ * is, brought up to date, for one that may have been written through
+ * another open file since it was looked up
  */
 void vfs_refresh(struct vfs_file *p_node);
 

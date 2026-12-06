@@ -251,7 +251,9 @@ static uint8_t type_of(const struct vfs_file *p_node)
 /*
  * as many entries as fit, from where the last call stopped: "." and ".."
  * first, then what the directory holds. the position counts entries,
- * which is what a d_off seeks back to
+ * which is what a d_off seeks back to. "." and ".." are the directories
+ * they name, looked up as stat looks them up, so the inode a listing
+ * gives each is the one stat gives it
  */
 int64_t sys_getdents64(int i_fd, uint64_t u_buf, uint64_t u_len)
 {
@@ -282,10 +284,12 @@ int64_t sys_getdents64(int i_fd, uint64_t u_buf, uint64_t u_len)
 
         if (u_index < 2) {
             str_name = (u_index == 0) ? "." : "..";
-            memset(&entry, 0, sizeof entry);
-            entry.is_dir = true;
             path_resolve(p_dir->arr_path, str_name, arr_child,
                          sizeof arr_child);
+            if (!vfs_open(arr_child, &entry)) {
+                memset(&entry, 0, sizeof entry);
+            }
+            entry.is_dir = true;
         } else if (vfs_readdir(p_dir->arr_path, (size_t)(u_index - 2),
                                &entry)) {
             str_name = entry.name;

@@ -7,5 +7,5 @@ the tools for working on the kernel, rather than the kernel itself.
   what the kernel promises ring 3. running them, writing one, and what a
   failing one means.
 
-the rest of the checks, the host suites, the boot test and the static
-ones, are in `testing <../testing.rst>`_.
+the rest of the checks, the host suites and the static ones, are in
+`testing <../testing.rst>`_.

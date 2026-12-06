@@ -21,8 +21,10 @@ jobs:
 
   build-and-test:
     runs-on: ubuntu-latest
-    # the job takes three minutes. a hang is a failure, not six hours
-    timeout-minutes: 15
+    # the job takes three minutes and busybox's testsuite on the machine,
+    # which qemu runs with no kvm in half an hour or so. a hang is a
+    # failure, not six hours
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v4
@@ -43,7 +45,7 @@ jobs:
         run: |
           sudo apt-get -o APT::Architecture-Variants= update -qq
           sudo apt-get -o APT::Architecture-Variants= install -y \
-            --no-install-recommends nasm musl-tools qemu-system-x86
+            --no-install-recommends nasm musl-tools qemu-system-x86 bzip2
           sudo apt-get -o APT::Architecture-Variants= install -y \
             --no-install-recommends --reinstall libc6 libc6-dev
 
@@ -55,33 +57,47 @@ jobs:
           dpkg-query -W musl-tools
           qemu-system-x86_64 --version | head -1
 
-      # the fast feedback first: these are ordinary linux programs and
-      # they catch most of what a boot test would
-      - name: host tests
-        run: make test
+      # busybox's release, kept from one run to the next, so a run asks
+      # busybox.net for it only when release.mk names another one. the
+      # sum is checked on a kept tarball as it is on a fetched one
+      - name: keep busybox's tarball
+        uses: actions/cache@v4
+        with:
+          path: obj/busybox/busybox-*.tar.bz2
+          key: busybox-${{ hashFiles('**/busybox/release.mk') }}
 
       - name: build the kernel
         run: make
 
-      # philemon writes a disk image and that is what boots. the medium in
-      # it has no programs, so this is the kernel on its own
-      - name: boot test
-        run: make boottest
+      # busybox's testsuite runs on the runner as well as on the machine,
+      # in a chroot of the tree the disk takes it from, which it makes in
+      # a user namespace as root of it. ubuntu lets apparmor refuse those
+      # to anyone without a profile saying otherwise; where it does, this
+      # lets it
+      - name: let busybox's testsuite make its chroot
+        run: |
+          f=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          [ ! -e $f ] || echo 0 | sudo tee $f
 
-      # and ring 3, from where a program stands: the selftests, built
-      # with musl, a libc that has never heard of this kernel, and run as
-      # guest. one that fails is a program broken somewhere, and the
-      # kernel does not break userspace
-      - name: selftests
+      # every check there is, the fast feedback first: the host suites
+      # and the checkers, ordinary linux programs that catch most of what
+      # the rest would and need no machine. then ring 3, from where a
+      # program stands: the selftests, built with musl, a libc that has
+      # never heard of this kernel, and run as guest on the kernel qemu
+      # starts. one that fails is a program broken somewhere, and the
+      # kernel does not break userspace. after them the machine powers
+      # itself off, and the disk they used is checked from the runner
+      - name: host suites and selftests
         run: make kselftest
 
-      - name: keep the boot image and the serial logs
+      # what the machine was started with, and what it said
+      - name: keep the kernel, its archive and the serial log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: velvet-boot
           path: |
-            velvet.img
-            bin/*-boottest*.log
+            bin/velvet
+            bin/ramdisk.tar
             bin/*-kselftest.log
           if-no-files-found: warn

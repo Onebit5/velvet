@@ -7,17 +7,20 @@
 
 #include <velvet/path.h>
 
-/* the components of a path, as offsets into the answer being built. */
-#define MAX_PARTS 32
-
+/*
+ * the answer is built where it is wanted, a name at a time, and a ..
+ * takes it back to the slash before the last name in it, so nothing but
+ * the room in `out` limits how long a path or how many names deep it
+ * is. one name is held to PATH_NAME_MAX, as long as one the filesystems
+ * below keep. it held every name in a slot of 64 bytes, of 32 slots:
+ * a name of 64 bytes, which ext4 and fat both keep, could be listed by
+ * readdir and never opened, and a path 33 names deep not at all
+ */
 bool path_resolve(const char *cwd, const char *path, char *out, size_t size)
 {
     if (path == NULL || out == NULL || size < 2) {
         return false;
     }
-
-    char parts[MAX_PARTS][64];
-    size_t depth = 0;
 
     /*
      * a name beginning with a slash says where it is from, so the
@@ -28,84 +31,46 @@ bool path_resolve(const char *cwd, const char *path, char *out, size_t size)
         sources[0] = (cwd != NULL && cwd[0] != '\0') ? cwd : "/";
     }
 
-    for (int which = 0; which < 2; which++) {
-        const char *p = sources[which];
-        if (p == NULL) {
-            continue;
-        }
-
-        while (*p != '\0') {
+    /* always absolute, never with a trailing slash unless that is all */
+    size_t sz_at = 1;
+    out[0] = '/';
+    for (int i_which = 0; i_which < 2; i_which++) {
+        const char *p = sources[i_which];
+        while (p != NULL && *p != '\0') {
             while (*p == '/') {
                 p++;           /* one slash or five, it is the same slash */
             }
-            if (*p == '\0') {
-                break;
+            size_t sz_len = 0;
+            while (p[sz_len] != '\0' && p[sz_len] != '/') {
+                sz_len++;
             }
+            const char *str_name = p;
+            p += sz_len;
 
-            /*
-             * XXX: sixty-four bytes is not absurd. ext4 allows 255 and fat
-             * 255, and this refuses at 63, so a name on a disk the kernel
-             * did not make can be listed by readdir and never opened:
-             * every call that has to resolve it comes back false with
-             * nothing to say. the depth limit below does the same to a
-             * path of 33 parts. either allow what the filesystems below
-             * allow, or refuse the name where it is listed rather than
-             * where it is used.
-             */
-            size_t n = 0;
-            char component[64];
-            while (*p != '\0' && *p != '/') {
-                if (n + 1 >= sizeof component) {
-                    return false;       /* one component, absurdly long */
-                }
-                component[n++] = *p++;
+            if (sz_len == 0 || (sz_len == 1 && str_name[0] == '.')) {
+                continue;               /* here, which is where it is */
             }
-            component[n] = '\0';
-
-            if (n == 1 && component[0] == '.') {
-                continue;               /* here, which is where the kernel is */
-            }
-            if (n == 2 && component[0] == '.' && component[1] == '.') {
-                /* back one, and from the root, back one is the root. */
-                if (depth > 0) {
-                    depth--;
+            if (sz_len == 2 && str_name[0] == '.' && str_name[1] == '.') {
+                /* back one, and from the root, back one is the root */
+                while (sz_at > 1 && out[sz_at - 1] != '/') {
+                    sz_at--;
                 }
+                sz_at -= (sz_at > 1) ? 1 : 0;
                 continue;
             }
-
-            if (depth >= MAX_PARTS) {
+            size_t sz_slash = (sz_at > 1) ? 1 : 0;
+            if (sz_len > PATH_NAME_MAX || sz_at + sz_slash + sz_len >= size) {
                 return false;
             }
-            for (size_t i = 0; i <= n; i++) {
-                parts[depth][i] = component[i];
+            if (sz_slash != 0) {
+                out[sz_at++] = '/';
             }
-            depth++;
+            for (size_t sz_k = 0; sz_k < sz_len; sz_k++) {
+                out[sz_at++] = str_name[sz_k];
+            }
         }
     }
-
-    /*
-     * and back into one string, always absolute, never with a trailing
-     * slash unless there is nothing else to say
-     */
-    size_t at = 0;
-    out[at++] = '/';
-
-    for (size_t i = 0; i < depth; i++) {
-        if (i > 0) {
-            if (at + 1 >= size) {
-                return false;
-            }
-            out[at++] = '/';
-        }
-        for (size_t k = 0; parts[i][k] != '\0'; k++) {
-            if (at + 1 >= size) {
-                return false;
-            }
-            out[at++] = parts[i][k];
-        }
-    }
-
-    out[at] = '\0';
+    out[sz_at] = '\0';
     return true;
 }
 

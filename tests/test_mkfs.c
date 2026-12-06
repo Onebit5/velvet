@@ -438,7 +438,7 @@ int main(void)
     }
 
     /*
-     * `make test` runs tools/readext2.py over this, and that reader was
+     * the host suites run tools/readext2.py over this, and that reader was
      * written from the on-disk layout rather than from either the
      * formatter or the driver. everything above this line is two
      * programs by one author agreeing with each other, which is exactly

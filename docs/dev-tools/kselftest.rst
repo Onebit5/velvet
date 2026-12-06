@@ -23,12 +23,14 @@ to build the tests and run them:
 
    make kselftest
 
-there is nothing to install. the tests are built with the image, which
-carries them under ``selftests/``, and its ``/init`` is what runs them. so
-``make kselftest`` builds whatever is out of date, boots the image headless
-in qemu, answers the question ``/init`` asks with the tests to run, and
-reads the results back off the serial port. ``/init`` says when each test
-starts and how it ended, and powers the machine off after the last.
+there is nothing to install. the tests are built into an archive,
+``bin/ramdisk.tar``, which carries them under ``selftests/``, and its
+``/init`` is what runs them. so ``make kselftest`` builds whatever is out
+of date, has qemu start the kernel headless with that archive as its
+initramfs and no loader in between, answers the question ``/init`` asks
+with the tests to run, and reads the results back off the serial port.
+``/init`` says when each test starts and how it ended, and powers the
+machine off after the last.
 
 beyond the build it needs qemu and ``musl-gcc``: from the distribution,
 ``musl-tools`` on debian and ubuntu and ``musl-gcc`` on fedora, or from a
@@ -44,7 +46,7 @@ lines:
 .. code-block:: text
 
    TAP version 13
-   1..1
+   1..4
    # timeout set to 30
    # selftests: sched: wait
    # TAP version 13
@@ -58,9 +60,29 @@ lines:
    # ok 7 and with none left, any child is none
    # # Totals: pass:7 fail:0 xfail:0 xpass:0 skip:0 error:0
    ok 1 selftests: sched: wait
-   # Totals: pass:1 fail:0
+   ok 2 shutdown: the machine powered itself off
+   ok 3 shutdown: partition 1 of the disk is clean afterwards
+   ok 4 shutdown: partition 2 of the disk is clean afterwards
+   ok 5 shutdown: partition 3 of the disk is clean afterwards
+   # Totals: pass:5 fail:0
 
-``make kselftest`` fails when any test does. the whole serial log of the
+the results after the tests' own are the machine going down. ``/init``
+powers it off after the last test, and the run checks that it did: that
+qemu ended, with the kernel's last line before a power off in the log
+and no panic, within 60 seconds. a reset ends qemu too, and does not
+get as far as that line. then, with the machine down, every ext4
+filesystem on its copy of the disk is checked from the build machine:
+its superblock no longer asks for its journal to be replayed, which a
+mount sets and only an unmount clears, nor lists a file with no name
+that something held, which a clean shutdown frees, and ``fsckext4`` and
+``tools/readext4.py``, which share no line with the driver, find
+nothing wrong with it. every fat32 one is read by ``tools/readfat.py``,
+which holds it to saying it was put away, in the table's clean bit and
+in the boot sector, and to every cluster in use being reached by a
+name. a shutdown that left a filesystem mounted, or anything half
+written, shows there and nowhere else.
+
+``make kselftest`` fails when any of it does. the whole serial log of the
 run, everything the kernel printed included, is kept in
 ``bin/velvet-kselftest.log``.
 
@@ -73,27 +95,30 @@ disk, mode 1777, as somewhere a guest may make files of its own.
 
 a test of what only root may do, reading a drive by the byte for one, is
 the exception, and the file says so rather than the test: the ones named
-in ``SELFTEST_ROOT`` in the GNUmakefile go on the medium mode 0700, which
+in ``SELFTEST_ROOT`` in the GNUmakefile go in the archive mode 0700, which
 the guest could not run at all, and ``/init`` runs a test nobody else may
 run as root. it says so before the test starts::
 
    init: selftests/fs/blockdev is root's, and runs as root
 
-the machine has a second drive: a copy of ``disk.img``, the disk ``make
-run`` boots, made fresh for each run and thrown away after it, so a test
-that writes leaves nothing for the next run to trip on, and a call about
+the machine has one drive: a copy of ``bin/disk.img``, the selftests'
+disk, made fresh for each run and thrown away after it, so a test that
+writes leaves nothing for the next run to trip on, and a call about
 filesystems has real ones to answer about. before it asks anything,
 ``/init`` does what a system's does: it mounts ``/proc``, mounts the
 drive's first filesystem, moves ``/dev`` and ``/proc`` onto it and makes
 it the root with ``pivot_root``, the archive it came from going to
 ``/boot``, and mounts the work filesystem, which is smaller than its
 partition, at ``/work``. the tests are then under ``/boot/selftests``,
-and with no disk they stay where they were, under ``/selftests``. it has
-an e1000 too, on qemu's own network, with its dhcp server and its router
-at 10.0.2.2, and the interface is down and has no address until a test
-says otherwise; one that brings it up puts it back down. and a third
-drive, blank and as big as the medium, for ``fs/install`` to copy the
-medium onto.
+and with no disk they stay where they were, under ``/selftests``. the
+disk's own root holds busybox, installed the way busybox installs
+itself, ``/bin/busybox`` and a link for each of its programs in
+``/bin``, ``/sbin``, ``/usr/bin`` and ``/usr/sbin``, so ``/bin/sh`` is
+its shell, and its own testsuite in ``/usr/lib/busybox``, as its runner
+lays it out. it has an e1000 too, on qemu's own network, with its dhcp
+server and its router at 10.0.2.2, and the interface is down and has no
+address until a test says otherwise; one that brings it up puts it back
+down.
 
 running a subset of selftests
 -----------------------------
@@ -106,18 +131,51 @@ running a subset of selftests
    make kselftest TARGETS="sched x86_64"
 
 without it every directory under ``tools/testing/selftests/`` is a target,
-so the directories there are the list of targets.
+so the directories there are the list of targets, and so is one more,
+``host``, first of all: the host suites and every checker `testing
+<../testing.rst>`_ lists, which need no machine and take about half a
+minute. a tree they fail on starts no machine. ``TARGETS=host`` runs
+them and nothing else, and a target of the selftests named on its own
+leaves them out. ``busybox`` is the one directory that is not a
+subsystem: its tests run busybox, built for linux and not touched, on
+the kernel, and what they find is what a program written elsewhere
+finds here.
 
-the runner can also be called on its own, on an image this tree built,
-with the tests named one by one:
+``busybox/testsuite`` is busybox's own testsuite, the one its release
+ships, and is held to what the build machine makes of it.
+``busybox/host.py`` runs the suite on the build machine first, while
+the disk is made, in a chroot of the tree the disk takes busybox from,
+made in a user namespace, as root of it, with the environment the test
+gives it on the machine, ``PATH`` and ``HOME`` and nothing else; the
+results go on the disk beside the suite. on the machine the test runs
+it again, as root, and every test of it that passed on the build
+machine has to pass here, but those written down in
+``busybox/failures``, each with what it is waiting for above it, and
+each of those has to still not pass here and pass there, so the list
+is never longer than what is so. a test the suite does not get as far
+as here has not passed. a test that fails on the build machine fails
+for the tree rather than the kernel, and is counted and left, and one
+only the machine runs, which a test does when the machine is what it
+asks for, has nothing to be held to. it is the one long test, about
+half an hour on qemu with no kvm, which ``busybox/settings`` allows it;
+``TARGETS`` without ``busybox`` leaves it out. a build machine that
+allows no unprivileged user namespace cannot make the disk, and says
+so: on ubuntu that is ``kernel.apparmor_restrict_unprivileged_userns``,
+which ci sets to 0.
+
+the runner can also be called on its own, on a kernel and an archive
+this tree built, with the tests named one by one:
 
 .. code-block:: sh
 
-   python3 tools/testing/selftests/run_kselftest.py velvet.img sched/wait
-   python3 tools/testing/selftests/run_kselftest.py --timeout 60 velvet.img x86_64/fault
-   python3 tools/testing/selftests/run_kselftest.py --disk disk.img velvet.img fs/sync
+   run=tools/testing/selftests/run_kselftest.py
+   python3 $run bin/velvet bin/ramdisk.tar sched/wait
+   python3 $run --timeout 60 bin/velvet bin/ramdisk.tar x86_64/fault
+   python3 $run --disk bin/disk.img bin/velvet bin/ramdisk.tar fs/sync
 
-without ``--disk`` the machine has the boot medium and nothing else.
+without ``--disk`` the machine has no drive at all, the archive is its
+root, and the power off is the only result after the tests. with it, the disk is
+checked by ``bin/tests/fsckext4``, or by the checker ``--fsck`` names.
 
 the machine has 2 cpus unless ``CPUS`` says otherwise:
 ``make kselftest CPUS=4``.
@@ -125,17 +183,29 @@ the machine has 2 cpus unless ``CPUS`` says otherwise:
 running a test by hand
 ----------------------
 
-a selftest is an ordinary program on the medium. boot with ``make run``
-and answer ``/init`` with its name:
+a selftest is an ordinary program in the archive. start the kernel the
+way the runner does, with the serial line on the terminal and a copy of
+the disk, so the one every run starts from stays as it was built, and
+answer ``/init`` with the test's name:
+
+.. code-block:: sh
+
+   make bin/velvet bin/ramdisk.tar bin/disk.img
+   cp bin/disk.img /tmp/velvet-disk.img
+   qemu-system-x86_64 -M q35 -m 1G -smp 2 -display none -serial stdio \
+       -kernel bin/velvet -initrd bin/ramdisk.tar -nic user,model=e1000 \
+       -drive id=d,file=/tmp/velvet-disk.img,format=raw,if=none \
+       -device ide-hd,drive=d,bus=ide.0
 
 .. code-block:: text
 
    run which selftests? sched/wait
 
-``all`` is every test, and ``timeout=SECONDS`` gives each longer than 30.
+``all`` is every test, and ``timeout=SECONDS`` gives the tests named after
+it, up to the next one, longer than 30, and ``all`` the last one said.
 its TAP goes to the screen between whatever the kernel prints while it
 runs, which is often the part worth reading. ``none`` runs nothing and
-powers the machine off, which is the boot test's answer.
+powers the machine off.
 
 timeouts and panics
 -------------------
@@ -149,7 +219,10 @@ selftests are meant to be quick, a few seconds each, and every test gets
 
 ``/init`` kills it, and its whole group with it, and goes on to the next.
 ``--timeout`` gives the runner another limit while a test is being worked
-on; for the tests in the tree it is 30.
+on; for the tests in the tree it is 30. the few that are not quick, and
+cannot be, say how long they take in a ``settings`` file in their
+directory, a line ``timeout=SECONDS``, which the runner hands ``/init``
+before their names: ``busybox/settings`` for busybox's own testsuite.
 
 a test that takes the kernel down is reported as ``# kernel panic``, with
 the first lines of the panic under it, and every test after it as not run,
@@ -181,7 +254,7 @@ contributing new tests (details)
 - a test is one ``.c`` file in the directory of the subsystem it tests,
   ``tools/testing/selftests/<subsystem>/<test>.c``. nothing lists it: the
   build finds every ``.c`` there, compiles it to
-  ``bin/selftests/<subsystem>/<test>``, and packs it on the medium as
+  ``bin/selftests/<subsystem>/<test>``, and packs it into the archive as
   ``selftests/<subsystem>/<test>``. a new directory is a new target.
   ``init.c``, above the directories, is not a test but the ``/init`` that
   runs them, built the same way. ``dynamic.c`` is not one either: it is

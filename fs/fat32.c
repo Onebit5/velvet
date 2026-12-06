@@ -405,7 +405,8 @@ struct dir_walk {
     uint32_t sector_in_cluster;
     uint32_t offset_in_sector;
     uint64_t lba;
-    bool     done;
+    bool     done;              /* read to its end, rather than stopped */
+    uint32_t u_clusters;        /* stepped to, which a loop never ends */
     struct lfn_state lfn;
 
     /* where the run of long-name entries started, so that removing a file can remove them too. */
@@ -419,6 +420,7 @@ static void walk_start(struct dir_walk *w, uint32_t cluster)
     w->sector_in_cluster = 0;
     w->offset_in_sector = 0;
     w->done = false;
+    w->u_clusters = 0;
     w->lfn_lba = 0;
     w->lfn_off = 0;
     lfn_reset(&w->lfn);
@@ -497,19 +499,26 @@ static bool walk_next(struct fat32 *fs, struct dir_walk *w,
         if (w->sector_in_cluster >= fs->sectors_per_cluster) {
             w->sector_in_cluster = 0;
             /*
-             * FIXME: nothing remembers where the walk has been, so a chain
-             * that loops makes this run forever: reading a directory, or
-             * looking up one name in it, never returns, and the machine
-             * stops with no fault to show for it. short_taken and free_run
-             * walk the same chain the same way and have the same hole. a
-             * loop is the one chain shape that is always a mistake, and it
-             * takes only a corrupt table or a crafted one. count the
-             * clusters visited and stop at the count the superblock
-             * implies.
+             * a chain that loops, which only a corrupt table or a crafted
+             * one has, goes on for ever, and a directory never longer
+             * than the volume is the bound on it: the walk stops there,
+             * not read to its end, as it does where the table cannot be
+             * read. a mount that sweeps a volume reads every directory on
+             * it, so a stick with a loop in it would stop the machine.
+             *
+             * FIXME: short_taken and free_run walk a chain the same way
+             * with no count, so naming a file in a directory whose chain
+             * loops still never returns
              */
             uint32_t next;
-            if (!fat_get(fs, w->cluster, &next) || next >= EOC) {
+            if (!fat_get(fs, w->cluster, &next)) {
+                return false;
+            }
+            if (next >= EOC) {
                 w->done = true;
+                return false;
+            }
+            if (++w->u_clusters >= fs->cluster_count) {
                 return false;
             }
             w->cluster = next;
@@ -714,11 +723,19 @@ int64_t fat32_read(struct fat32 *fs, const struct fat32_file *f,
 
 
 
-/* go back to the record this file came from and correct it */
+/*
+ * go back to the record this file came from and correct it. a file whose
+ * name has gone while something still held it has no record any more,
+ * and the place its record was may be another file's by now: there is
+ * nothing to correct, and nothing there to touch
+ */
 static bool update_entry(struct fat32 *fs, const struct fat32_file *f)
 {
-    if (f->entry_sector == 0 || fs->write == NULL) {
+    if (fs->write == NULL) {
         return false;
+    }
+    if (f->entry_sector == 0) {
+        return true;
     }
     if (!read_sector(fs, f->entry_sector, fs->scratch)) {
         return false;
@@ -1146,6 +1163,21 @@ static bool strike_slots(struct fat32 *fs, uint32_t cluster, uint32_t start,
     return true;
 }
 
+/*
+ * a fresh cluster with nothing in it, which for a directory means every
+ * byte zero, the first zero byte is what says "no more entries"
+ */
+static bool blank_cluster(struct fat32 *fs, uint32_t cluster)
+{
+    memset(fs->scratch, 0, FAT32_SECTOR);
+    for (uint32_t s = 0; s < fs->sectors_per_cluster; s++) {
+        if (!write_sector(fs, cluster_lba(fs, cluster) + s, fs->scratch)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* room for a run of entries, growing the directory by a cluster if there is none. */
 static bool free_run(struct fat32 *fs, uint32_t dir_cluster, uint32_t slots,
                      uint64_t *lba_out, uint32_t *off_out)
@@ -1187,16 +1219,16 @@ static bool free_run(struct fat32 *fs, uint32_t dir_cluster, uint32_t slots,
             return false;
         }
         if (next >= EOC) {
-            /* the directory is full. */
+            /*
+             * the directory is full. the cluster it grows into is blank
+             * before the chain reaches it: a cluster off the free list
+             * holds whatever it last held, and read as part of the
+             * directory, that is names on clusters that are other files'
+             */
             uint32_t fresh = alloc_cluster(fs);
-            if (fresh == 0 || !fat_set(fs, cluster, fresh)) {
+            if (fresh == 0 || !blank_cluster(fs, fresh)
+                || !fat_set(fs, cluster, fresh)) {
                 return false;
-            }
-            memset(fs->scratch, 0, FAT32_SECTOR);
-            for (uint32_t s = 0; s < fs->sectors_per_cluster; s++) {
-                if (!write_sector(fs, cluster_lba(fs, fresh) + s, fs->scratch)) {
-                    return false;
-                }
             }
             next = fresh;
         }
@@ -1302,21 +1334,6 @@ bool fat32_create(struct fat32 *fs, const char *path, struct fat32_file *out)
 }
 
 
-
-/*
- * a fresh cluster with nothing in it, which for a directory means every
- * byte zero, the first zero byte is what says "no more entries"
- */
-static bool blank_cluster(struct fat32 *fs, uint32_t cluster)
-{
-    memset(fs->scratch, 0, FAT32_SECTOR);
-    for (uint32_t s = 0; s < fs->sectors_per_cluster; s++) {
-        if (!write_sector(fs, cluster_lba(fs, cluster) + s, fs->scratch)) {
-            return false;
-        }
-    }
-    return true;
-}
 
 bool fat32_mkdir(struct fat32 *fs, const char *path)
 {
@@ -1452,10 +1469,15 @@ bool fat32_truncate(struct fat32 *fs, struct fat32_file *f, uint64_t u_size)
         uint32_t u_per = fat32_cluster_bytes(fs);
         uint32_t u_keep = (uint32_t)((u_size + u_per - 1) / u_per);
         if (u_keep == 0) {
-            if (f->first_cluster != 0 && !free_chain(fs, f->first_cluster)) {
-                return false;
-            }
+            /*
+             * the record lets go of the chain before the chain goes, as
+             * an unlink's name does
+             */
+            uint32_t u_chain = f->first_cluster;
             f->first_cluster = 0;
+            f->size = 0;
+            return update_entry(fs, f)
+                   && (u_chain == 0 || free_chain(fs, u_chain));
         } else {
             uint32_t u_last;
             uint32_t u_next;
@@ -1556,50 +1578,138 @@ bool fat32_rmdir(struct fat32 *fs, const char *path)
         return false;
     }
 
-    if (!free_chain(fs, d.first_cluster)) {
-        return false;
-    }
-    return strike_out(fs, &d);
+    /* the name first and then the clusters, as an unlink does, below */
+    return strike_out(fs, &d) && free_chain(fs, d.first_cluster);
 }
 
+/* a file whose name an unlink may take, found by it */
+static bool unlinkable(struct fat32 *fs, const char *path,
+                       struct fat32_file *p_file)
+{
+    if (!fs->mounted || fs->write == NULL
+        || !fat32_lookup(fs, path, p_file)) {
+        return false;
+    }
+    /* rmdir is a different question, asked differently */
+    return !p_file->is_dir && p_file->entry_sector != 0
+           && (p_file->attr & FAT32_ATTR_READ_ONLY) == 0;
+}
+
+/*
+ * the name goes before the clusters do. stop between the two and the
+ * disk holds clusters nothing names, a leak a checker can find; the other
+ * way round, which this did, left a name pointing at clusters the table
+ * called free, for the next file to grow to take, and two files owned
+ * the same data. nothing on a fat volume can be counted back from the
+ * table, so unlike an ext4 link count there is no number left to repair
+ */
 bool fat32_unlink(struct fat32 *fs, const char *path)
 {
-    if (!fs->mounted || fs->write == NULL) {
-        return false;
-    }
-
     struct fat32_file f;
-    if (!fat32_lookup(fs, path, &f)) {
-        return false;
-    }
-    if (f.is_dir) {
-        return false;       /* rmdir is a different question, asked differently */
-    }
-    if (f.entry_sector == 0) {
-        return false;
-    }
-    if (f.attr & FAT32_ATTR_READ_ONLY) {
-        return false;
-    }
-
-    /*
-     * FIXME: the chain goes before the name does, and that is the wrong
-     * way round. stop between these two lines and the disk holds a live
-     * directory entry pointing at clusters the table now says are free,
-     * so the next allocation takes them and two files own the same data.
-     * nothing on a fat volume can be counted back from the table, so
-     * unlike an ext4 link count there is no number left behind to repair.
-     * ext4_unlink does this the other way and says why: the name goes
-     * first, and the worst an interruption leaves is a leak, which a
-     * checker can find. strike the entry out first, then free.
-     */
-    if (!free_chain(fs, f.first_cluster)) {
-        return false;
-    }
-    return strike_out(fs, &f);
+    return unlinkable(fs, path, &f) && strike_out(fs, &f)
+           && free_chain(fs, f.first_cluster);
 }
 
-bool fat32_rename(struct fat32 *fs, const char *from, const char *to)
+bool fat32_unlink_keep(struct fat32 *fs, const char *path)
+{
+    struct fat32_file f;
+    return unlinkable(fs, path, &f) && strike_out(fs, &f);
+}
+
+bool fat32_free_chain(struct fat32 *fs, uint32_t u_cluster)
+{
+    return fs->mounted && fs->write != NULL && free_chain(fs, u_cluster);
+}
+
+/*
+ * a name that is taken, given to another file: the record that has it
+ * is rewritten in place to say what the moved file's says, its kind, its
+ * times, its first cluster and its length, keeping the eleven bytes of
+ * the name and their case, so the long name in front of it still names
+ * it. that is one sector written, and whenever the machine stops, the
+ * name is the old file's or the moved one's, never nobody's. the moved
+ * file's own record goes after it, and the old file's chain last, freed,
+ * or with b_keep, for a file something holds, left as unlink_keep leaves
+ * one. a file replaces a file, and a directory only an empty one
+ */
+static bool replace(struct fat32 *fs, const struct fat32_file *p_moved,
+                    const struct fat32_file *p_taken, bool b_keep)
+{
+    struct fat32_file ignored;
+    uint8_t arr_moved[32];
+
+    if (p_taken->entry_sector == p_moved->entry_sector
+        && p_taken->entry_offset == p_moved->entry_offset) {
+        return true;
+    }
+    if (p_taken->is_dir != p_moved->is_dir
+        || (p_taken->is_dir
+            && fat32_readdir(fs, p_taken->first_cluster, 0, &ignored))
+        || !read_sector(fs, p_moved->entry_sector, fs->scratch)) {
+        return false;
+    }
+    memcpy(arr_moved, &fs->scratch[p_moved->entry_offset], 32);
+    if (!read_sector(fs, p_taken->entry_sector, fs->scratch)) {
+        return false;
+    }
+    uint8_t *p_entry = &fs->scratch[p_taken->entry_offset];
+    p_entry[11] = arr_moved[11];
+    memcpy(p_entry + 13, arr_moved + 13, 32 - 13);
+    return write_sector(fs, p_taken->entry_sector, fs->scratch)
+           && strike_out(fs, p_moved)
+           && (b_keep || p_taken->first_cluster == 0
+               || free_chain(fs, p_taken->first_cluster));
+}
+
+/*
+ * a directory's .. made to name the directory it is in now, 0 for the
+ * root, as mkdir writes it. its second record, where mkdir puts it, and
+ * a directory not laid out that way is not written into
+ */
+static bool point_up(struct fat32 *fs, uint32_t u_dir, uint32_t u_parent)
+{
+    uint64_t u_lba = cluster_lba(fs, u_dir);
+    if (!cluster_ok(fs, u_dir) || !read_sector(fs, u_lba, fs->scratch)) {
+        return false;
+    }
+    uint8_t *p_up = &fs->scratch[32];
+    if (memcmp(p_up, "..         ", 11) != 0) {
+        return false;
+    }
+    uint32_t u_to = (u_parent == fs->root_cluster) ? 0 : u_parent;
+    wr16(&p_up[20], (uint16_t)(u_to >> 16));
+    wr16(&p_up[26], (uint16_t)(u_to & 0xffff));
+    return write_sector(fs, u_lba, fs->scratch);
+}
+
+/*
+ * whether the directory at u_dir is the one at u_top or under it: up
+ * from it by each directory's .., which says 0 for the root, no further
+ * than there are clusters. one whose .. cannot be read is taken to be
+ * under it, which refuses the move
+ */
+static bool is_under(struct fat32 *fs, uint32_t u_dir, uint32_t u_top)
+{
+    for (uint32_t u_steps = 0; u_steps <= fs->cluster_count; u_steps++) {
+        if (u_dir == u_top) {
+            return true;
+        }
+        if (u_dir == 0 || u_dir == fs->root_cluster) {
+            return false;
+        }
+        if (!cluster_ok(fs, u_dir)
+            || !read_sector(fs, cluster_lba(fs, u_dir), fs->scratch)
+            || memcmp(&fs->scratch[32], "..         ", 11) != 0) {
+            return true;
+        }
+        u_dir = ((uint32_t)rd16(&fs->scratch[32 + 20]) << 16)
+                | rd16(&fs->scratch[32 + 26]);
+    }
+    return true;
+}
+
+static bool rename_locked(struct fat32 *fs, const char *from, const char *to,
+                          bool b_keep)
 {
     if (!fs->mounted || fs->write == NULL) {
         return false;
@@ -1634,9 +1744,21 @@ bool fat32_rename(struct fat32 *fs, const char *from, const char *to)
         return false;
     }
 
+    /*
+     * a directory moved names where it is now in its .., last, so a
+     * machine that stops part of the way leaves a stale .. and never a
+     * name on nothing
+     */
+    /* a directory is not moved under itself, however that was spelled */
+    if (f.is_dir && is_under(fs, dir.first_cluster, f.first_cluster)) {
+        return false;
+    }
+
     struct fat32_file clash;
     if (find_in(fs, dir.first_cluster, name, &clash)) {
-        return false;       /* something is already called that */
+        return replace(fs, &f, &clash, b_keep)
+               && (!f.is_dir || point_up(fs, f.first_cluster,
+                                         dir.first_cluster));
     }
 
     struct name_slots slots;
@@ -1660,7 +1782,18 @@ bool fat32_rename(struct fat32 *fs, const char *from, const char *to)
     }
 
     /* and only now let the old name go. */
-    return strike_out(fs, &f);
+    return strike_out(fs, &f)
+           && (!f.is_dir || point_up(fs, f.first_cluster, dir.first_cluster));
+}
+
+bool fat32_rename(struct fat32 *fs, const char *from, const char *to)
+{
+    return rename_locked(fs, from, to, false);
+}
+
+bool fat32_rename_keep(struct fat32 *fs, const char *from, const char *to)
+{
+    return rename_locked(fs, from, to, true);
 }
 
 
@@ -1687,4 +1820,180 @@ bool fat32_usage(struct fat32 *fs, uint32_t *used, uint32_t *total)
         }
     }
     return true;
+}
+
+
+
+/*
+ * the table's second entry is no cluster's. it holds an end mark, and
+ * two bits of it say how the volume was left: set, the clean bit says
+ * the last system to have it mounted put it away; clear, that it is
+ * mounted, or was when that system stopped. the boot sector's reserved
+ * byte says the same in its low bit, set while the volume is in use,
+ * and some systems read only that one, so both are written, and either
+ * saying so is a volume left in use
+ */
+#define TABLE_CLEAN    0x08000000u
+#define BOOT_STATE_AT  0x41
+#define BOOT_IN_USE    0x01
+
+static bool set_in_use(struct fat32 *fs, bool b_in_use)
+{
+    for (uint32_t u_copy = 0; u_copy < fs->num_fats; u_copy++) {
+        uint64_t u_lba = fs->reserved_sectors
+                       + (uint64_t)u_copy * fs->fat_sectors;
+        if (!read_sector(fs, u_lba, fs->scratch)) {
+            return false;
+        }
+        uint32_t u_entry = rd32(&fs->scratch[4]);
+        wr32(&fs->scratch[4], b_in_use ? (u_entry & ~TABLE_CLEAN)
+                                       : (u_entry | TABLE_CLEAN));
+        if (!write_sector(fs, u_lba, fs->scratch)) {
+            return false;
+        }
+    }
+    if (!read_sector(fs, 0, fs->scratch)) {
+        return false;
+    }
+    uint8_t u_state = fs->scratch[BOOT_STATE_AT];
+    fs->scratch[BOOT_STATE_AT] = b_in_use ? (uint8_t)(u_state | BOOT_IN_USE)
+                                          : (uint8_t)(u_state & ~BOOT_IN_USE);
+    return write_sector(fs, 0, fs->scratch);
+}
+
+static bool left_in_use(struct fat32 *fs, bool *p_in_use)
+{
+    if (!read_sector(fs, fs->reserved_sectors, fs->scratch)) {
+        return false;
+    }
+    bool b_table = (rd32(&fs->scratch[4]) & TABLE_CLEAN) == 0;
+    if (!read_sector(fs, 0, fs->scratch)) {
+        return false;
+    }
+    *p_in_use = b_table || (fs->scratch[BOOT_STATE_AT] & BOOT_IN_USE) != 0;
+    return true;
+}
+
+/* two bits for each cluster: reached by a name, and a directory unread */
+static size_t map_half(const struct fat32 *fs)
+{
+    return ((size_t)fs->cluster_count + 2 + 7) / 8;
+}
+
+size_t fat32_map_bytes(const struct fat32 *fs)
+{
+    return 2 * map_half(fs);
+}
+
+static bool map_has(const uint8_t *p_map, uint32_t u_at)
+{
+    return (p_map[u_at / 8] >> (u_at % 8)) & 1;
+}
+
+static void map_put(uint8_t *p_map, uint32_t u_at, bool b_on)
+{
+    uint8_t u_bit = (uint8_t)(1u << (u_at % 8));
+    p_map[u_at / 8] = b_on ? (uint8_t)(p_map[u_at / 8] | u_bit)
+                           : (uint8_t)(p_map[u_at / 8] & ~u_bit);
+}
+
+/* a chain, reached, as far as it goes and to no cluster reached already */
+static bool reach(struct fat32 *fs, uint8_t *p_reached, uint32_t u_cluster)
+{
+    while (cluster_ok(fs, u_cluster) && !map_has(p_reached, u_cluster)) {
+        map_put(p_reached, u_cluster, true);
+        if (!fat_get(fs, u_cluster, &u_cluster)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/*
+ * every cluster the table calls in use and no name reaches, given back.
+ * which those are takes the whole tree: from the root, every name in
+ * every directory reaches its chain, and a directory's names are read in
+ * turn, a pass over the map at a time, so nothing but the map is needed
+ * however deep the tree goes. a directory not read to its end, because
+ * a cluster of it could not be read or its chain is broken, makes every
+ * cluster unreached a guess, and nothing is freed on a guess
+ */
+static int64_t free_unreached(struct fat32 *fs, uint8_t *p_map)
+{
+    uint8_t *p_reached = p_map;
+    uint8_t *p_unread = p_map + map_half(fs);
+    memset(p_map, 0, fat32_map_bytes(fs));
+    if (!reach(fs, p_reached, fs->root_cluster)) {
+        return -1;
+    }
+    map_put(p_unread, fs->root_cluster, true);
+
+    for (bool b_read = true; b_read;) {
+        b_read = false;
+        for (uint32_t u_dir = 2; u_dir < fs->cluster_count + 2; u_dir++) {
+            if (!map_has(p_unread, u_dir)) {
+                continue;
+            }
+            map_put(p_unread, u_dir, false);
+            b_read = true;
+            struct dir_walk w;
+            struct fat32_file f;
+            walk_start(&w, u_dir);
+            while (walk_next(fs, &w, &f)) {
+                if (is_dot(f.name) || !cluster_ok(fs, f.first_cluster)
+                    || map_has(p_reached, f.first_cluster)) {
+                    continue;
+                }
+                if (!reach(fs, p_reached, f.first_cluster)) {
+                    return -1;
+                }
+                if (f.is_dir) {
+                    map_put(p_unread, f.first_cluster, true);
+                }
+            }
+            if (!w.done) {
+                return -1;
+            }
+        }
+    }
+
+    int64_t i_freed = 0;
+    for (uint32_t u_at = 2; u_at < fs->cluster_count + 2; u_at++) {
+        uint32_t u_next;
+        if (!fat_get(fs, u_at, &u_next)) {
+            return -1;
+        }
+        if (u_next != 0 && u_next != BAD_CLUSTER
+            && !map_has(p_reached, u_at)) {
+            if (!fat_set(fs, u_at, 0)) {
+                return -1;
+            }
+            i_freed++;
+        }
+    }
+    return i_freed;
+}
+
+int64_t fat32_start(struct fat32 *fs, uint8_t *p_map, size_t sz_map)
+{
+    if (!fs->mounted || fs->write == NULL) {
+        return 0;
+    }
+    bool b_in_use;
+    if (!left_in_use(fs, &b_in_use)) {
+        return -1;
+    }
+    int64_t i_freed = 0;
+    if (b_in_use) {
+        i_freed = (p_map != NULL && sz_map >= fat32_map_bytes(fs))
+                  ? free_unreached(fs, p_map) : -1;
+    }
+    fs->b_unswept = i_freed < 0;
+    return set_in_use(fs, true) ? i_freed : -1;
+}
+
+bool fat32_stop(struct fat32 *fs)
+{
+    return !fs->mounted || fs->write == NULL || fs->b_unswept
+           || set_in_use(fs, false);
 }

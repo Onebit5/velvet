@@ -79,7 +79,10 @@ descriptor that remembered a file but not which of two disks it was on would
 read the right offset out of the wrong disk, which is the sort of bug that
 looks like a corrupt file. a rename from one mount to another is *refused*
 rather than quietly turned into a copy and a delete wearing a rename's name,
-because a rename that copies is not a rename.
+because a rename that copies is not a rename. it is refused with EXDEV,
+which is what a program takes as its cue to do the copy itself, and is
+the answer to that and to nothing else: a directory with names in it is
+ENOTEMPTY, and a failure of the filesystem's EIO.
 
 every call that touches a file says which of the two disks it means
 (``DISK_ROOT`` or ``DISK_WORK``). the alternative was a second copy of each
@@ -187,7 +190,11 @@ the end and swallows what is written; ``zero``, which reads as zeroes;
 and ``ptmx``, which makes a pty each time it is opened, and ``pts``, an
 empty directory for devpts to be mounted on, since nothing can make one
 in /dev. each is a file with operations of its own, and like /proc
-nothing under /dev is stored anywhere. devpts lists ``ptmx`` again and
+nothing under /dev is stored anywhere. ``null``, ``zero``, ``full`` and
+the random two have a position that a seek leaves at 0, as they have on
+any system, and a file with a position is read a chunk at a time until
+the read has all it asked for, so a read of a MiB of zeroes is a MiB,
+where a pipe's or a terminal's is what there is. devpts lists ``ptmx`` again and
 ``N`` for each pty whose master is open, the slave's device, 136 and N,
 and the pty is gone from it the moment its master closes.
 
@@ -639,7 +646,23 @@ does not understand it refuses to write rather than guessing at.
     make things. the parent has to exist; the name has no 8.3 rule to obey, which is most of why this exists
 
 ``bool ext4_unlink(struct ext4 *fs, const char *path);``
-    and unmake them
+    and unmake them. a file whose last name goes is freed with it
+
+``bool ext4_unlink_keep(struct ext4 *fs, const char *path);``
+    the name and the link taken away, and the file left whole at a link
+    count of 0, for a file something still holds open
+
+``bool ext4_forget(struct ext4 *fs, uint32_t ino);``
+    a file kept that way, freed by its inode once nothing holds it: its
+    blocks and its inode given back. a file that has a name is left alone
+
+``int64_t ext4_free_orphans(struct ext4 *fs);``
+    every file on the list of orphans freed, which is what a mount does
+    after the log is replayed: a file kept is on the list from the
+    unlink that kept it until it is forgotten. the superblock names the
+    newest at byte 232, and each names the next where an inode keeps its
+    time of deletion, which is the format's own list. the number freed,
+    or -1 for a list that could not be read to its end or goes round
 
 ``bool ext4_truncate(struct ext4 *fs, struct ext4_file *f, uint64_t u_size);``
     a regular file made any length. longer reads as zeroes past the old
@@ -707,8 +730,10 @@ where each hangs in the namespace is the namespace's to say.
 ``bool disk_readdir(size_t which, const char *path, size_t index, struct disk_entry *out);``
     the nth thing in a directory
 
-``int64_t disk_read(size_t which, uint32_t cluster, uint64_t size, uint64_t offset, void *buf, uint64_t len);``
-    read from a file already found.
+``int64_t disk_read(size_t which, const struct disk_entry *e, uint64_t offset, void *buf, uint64_t len);``
+    read from a file already found, as far as it goes: as far as its
+    hold says when something holds it, since a write through any open of
+    it keeps its length there, and as far as the entry says otherwise.
 
 ``int64_t disk_write_at(size_t which, struct disk_entry *e, uint64_t offset, const void *buf, uint64_t len);``
     write to a file found by disk_create or disk_lookup.
@@ -717,10 +742,71 @@ where each hangs in the namespace is the namespace's to say.
     directories, made and unmade. the same 8.3 rule as disk_create
 
 ``bool disk_unlink(size_t which, const char *path);``
-    remove a file, and give its clusters back.
+    remove a file's name. a file held open keeps what it has on the
+    disk, an orphan read and written through whatever holds it, until the
+    last let go frees it; one held by nothing is freed at once. freed at
+    the unlink while it was open, it was a file a descriptor or a mapping
+    went on writing into space the disk no longer counted as used, and
+    into the next file given what it had.
+
+    on ext4 an orphan keeps its blocks and its inode, at a link count of
+    0, and goes on the superblock's list of orphans, so a machine that
+    stops before the last let go leaves it there, and the next mount
+    frees it once the log is replayed. on fat it keeps its chain, and
+    its name's record is struck out: the place the record was is the
+    next file's to be named in, so the orphan is written with no record
+    to go back to, and its chain is followed from the first cluster its
+    hold keeps. fat keeps no list, so a machine that stops with a fat
+    orphan held leaves its chain as clusters no name reaches, and the
+    next mount, finding the volume was left in use, gives back every
+    cluster of that kind, fat32_start below. the machine going down
+    cleanly frees every orphan still held, on either
+
+``bool disk_hold(size_t which, const struct disk_entry *e, uint32_t *p_hold);``
+``void disk_let_go(size_t which, uint32_t u_hold);``
+    a regular file held open, as every open of one does, and let go of
+    as every last release of one does. the hold is by a number the open
+    keeps: the inode on ext4, and on fat, which has no inodes, a number
+    the hold gives the file, which every open of it is given while it has
+    its name, and which goes on naming it after. a write or a truncate
+    through an open of a fat file corrects its record where the hold
+    says the record is, which a rename moves, rather than where the open
+    found it. false when there was no memory to keep the count in, which
+    is an open that fails rather than a file that can vanish under it.
+
+    the hold is also where every open of the file finds what they all
+    have to agree on: its length, and on fat its first cluster, which is
+    all a fat file has besides its record, and all an orphan has. a read,
+    a write or a truncate through any open of it starts from the hold's
+    and leaves what it made there, a truncate of the file by its name
+    too. each open kept a copy of its own before, so an open made earlier
+    read the file short and appended into the middle of it, and on fat
+    an open of an empty file another had given a first cluster since
+    gave it a second chain, and named that one in the record
+
+``void disk_refresh(size_t which, struct disk_entry *e);``
+    the hold's length, first cluster and record's place, into an entry
+    an open made earlier, for what asks the open itself: fstat, a seek
+    from the end, an append, and the write back of a shared mapping
 
 ``bool disk_rename(size_t which, const char *from, const char *to);``
-    give a file another name, possibly in another directory.
+    give a file another name, possibly in another directory. onto a name
+    that is taken, the file that had it loses it, as an unlink would take
+    it, freed, or kept as an orphan while something holds it, a file for a
+    file and an empty directory for a directory. on ext4 that is the same
+    transaction as the rename, so the name is the old file's or the new
+    one's whenever the machine stops. on fat the record that has the name
+    is rewritten in place to be the moved file's, one sector, and the old
+    file's chain is freed after: what a stop leaves is one of the two
+    files under the name, and at worst the moved one under its old name
+    as well, or a chain no name reaches, which the next mount frees.
+    a directory moved to another directory names that one in its .., on
+    ext4 in the same transaction, with the link the .. is moved from the
+    old parent's count to the new one's, and on fat last, so a stop
+    leaves a stale .. rather than a name on nothing. and never into
+    itself or under itself, which would take it and all it holds off the
+    tree: renameat2 says EINVAL when the paths say so, and ext4 and fat
+    each walk up by .. from where it would go, whatever the path was.
 
 ``bool disk_chmod(size_t which, const char *path, uint32_t mode);``
     all of these answer false on a fat disk, and say so rather than pretending to have worked.
@@ -816,6 +902,40 @@ disk at all.
 ``bool fat32_mount(struct fat32 *fs, fat32_io read, fat32_out write, void *ctx);``
     read the boot sector and check it says what it should.
 
+``int64_t fat32_start(struct fat32 *fs, uint8_t *map, size_t bytes);``
+``bool fat32_stop(struct fat32 *fs);``
+``size_t fat32_map_bytes(const struct fat32 *fs);``
+    a volume says it is in use while it is mounted, and that it was put
+    away once it is: the clean bit of the table's second entry, which the
+    specification gives, and the low bit of the boot sector's byte at
+    0x41, which some systems read instead, both written, either one read
+    as in use. disk.c starts a volume once it is mounted and has that on
+    the disk before anything else is written to it, and stops it once
+    everything else written to it is on the disk.
+
+    a start that finds the volume was left in use, by a machine that
+    stopped with it mounted, first gives back every cluster the table
+    calls in use and no name reaches. fat has no log, so that is all it
+    can know of what the machine was doing: a file unlinked while it was
+    open, a chain a write grew before its record said so, a directory
+    made and not yet named. every change to the volume names nothing it
+    has not finished and frees nothing still named, so a stop never
+    leaves a name on clusters the table calls free, which no sweep could
+    put right. finding which clusters a name reaches is the
+    whole tree: every name in every directory, read a directory at a time
+    off a map of two bits a cluster the caller gives, fat32_map_bytes of
+    it, so the walk needs nothing more however deep the tree is. a
+    directory that cannot be read to its end, an unreadable cluster or a
+    broken chain, a loop among them, frees nothing: a cluster unreached
+    is then a guess. a volume that could not be swept stays marked in
+    use when it is stopped, for the next mount to try
+
+    what a stop can still leave that the sweep does not put right: a
+    rename stopped between writing the new name and striking the old
+    leaves the file under both names, and a truncate stopped between
+    ending the chain and correcting the record leaves a record longer
+    than its chain. fat has no way to make either one write
+
 ``void fat32_set_clock(struct fat32 *fs, fat32_clock clock);``
     where the time comes from.
 
@@ -838,13 +958,23 @@ disk at all.
     make a directory. the same naming as fat32_create, and the new directory is born with the two entries every directory has
 
 ``bool fat32_rmdir(struct fat32 *fs, const char *path);``
-    remove an empty one. a directory with anything in it is refused, unlinking a tree is a different operation and should look like one
+    remove an empty one. a directory with anything in it is refused, unlinking a tree is a different operation and should look like one. its name goes before its clusters do, as a file's does
 
 ``bool fat32_unlink(struct fat32 *fs, const char *path);``
-    remove a file. the clusters go back, the entry is struck out, and the long-name entries in front of it go too
+    remove a file. the entry is struck out, and the long-name entries in
+    front of it go too, and then the clusters go back: a stop between the
+    two leaves clusters nothing names, rather than a name on clusters the
+    table calls free
+
+``bool fat32_unlink_keep(struct fat32 *fs, const char *path);``
+``bool fat32_free_chain(struct fat32 *fs, uint32_t cluster);``
+    the name struck out and the chain kept, for a file something still
+    holds, and the chain given back from its first cluster once nothing
+    does. a file with no record, its entry_sector 0, is written and cut
+    with nothing to go back and correct
 
 ``bool fat32_truncate(struct fat32 *fs, struct fat32_file *f, uint64_t u_size);``
-    a file made any length: zeroes written past the old end, since fat has no holes and a free cluster still holds what it held, and the chain ended and the rest freed short of it
+    a file made any length: zeroes written past the old end, since fat has no holes and a free cluster still holds what it held, and the chain ended and the rest freed short of it. cut to nothing, its record lets go of the chain before the chain goes
 
 ``bool fat32_usage(struct fat32 *fs, uint32_t *used, uint32_t *total);``
     how much of the disk is spoken for, in clusters
@@ -1065,7 +1195,10 @@ it can be tested without one.
     working out what a name means.
 
 ``bool path_resolve(const char *cwd, const char *path, char *out, size_t size);``
-    flatten `path`, read relative to `cwd`, into `out`.
+    flatten `path`, read relative to `cwd`, into `out`, a name at a time
+    and with a .. taking it back a name: as long and as deep as `size`
+    has room for, with any one name as long as PATH_NAME_MAX, 255 bytes,
+    which is as long as a name ext4 or fat keeps.
 
 ``bool path_split(const char *path, char *dir, size_t dir_size, char *name, size_t name_size);``
     the directory containing `path`, and the last component of it.

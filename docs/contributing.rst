@@ -17,8 +17,8 @@ what belongs here
 
 everything that runs in ring 0: the subsystems, the boot protocol, the
 syscall layer, the host suites for any of those, and the tools that build
-and check them. the loader that runs before it is philemon, a project of
-his own, and a change to him goes there. programs, a libc, a toolchain
+and check them. a loader that starts it, philemon for one, is a project
+of its own, and a change to it goes there. programs, a libc, a toolchain
 and what a system puts on its medium are not here. they belong to the
 system built on this kernel, and a change to them goes there.
 
@@ -38,7 +38,7 @@ and for a project this size it is often the most useful one. say:
 - the version, from the boot banner or ``make kernelrelease``;
 - what you did, what you expected, what happened;
 - the serial log, if the machine got far enough to write one (``make
-  boottest`` leaves one in ``bin/*-boottest.log``);
+  kselftest`` leaves one in ``bin/velvet-kselftest.log``);
 - the exact command that failed, if it was the build.
 
 **propose a feature.** a new feature needs a conversation before it is a
@@ -67,12 +67,10 @@ sees it:
 
 .. code-block:: sh
 
-   make            # the boot image, velvet.img
-   make test       # the host suites; no qemu, about a second
-   make boottest   # boot in qemu, power off, and check the disk it ran on
-   make kselftest  # run the selftests in ring 3, as guest
+   make            # the kernel, bin/velvet
+   make kselftest  # the host suites, the selftests, the way down, the disk
 
-`building`_ has the toolchain and every target. if ``make test`` does not
+`building`_ has the toolchain and every target. if ``make kselftest`` does not
 pass on your machine before your change, fix that first; you cannot tell your
 change's failures from the ones that were already there.
 
@@ -96,8 +94,8 @@ the workflow
 
 #. **write the commit messages** as described below.
 
-#. **run the checks locally**: ``make test``, ``make``, ``make boottest``,
-   ``make kselftest``. the same commands CI runs.
+#. **run the checks locally**: ``make``, ``make kselftest``.
+   the same commands CI runs.
 
 #. **push and open the pull request** against ``master``. its description
    reads like a cover letter. for one commit, it is that commit's message,
@@ -151,9 +149,8 @@ the body
    say what changed and why, not how; the diff is the how. a typo fix can
    skip it. a one-line change to the allocator that took an afternoon to
    find the *reason* for cannot: the reason is the whole value of the
-   commit. `CHANGELOG.md <../CHANGELOG.md>`_ is a hundred of these telling
-   one story, and it is the model for how much context is worth writing
-   down.
+   commit. ``git log`` is a couple of hundred of these telling one story,
+   and it is the model for how much context is worth writing down.
 
 no functional change
    optional. a commit that changes nothing a program or a user sees may
@@ -228,8 +225,8 @@ the rules that come with it:
   where that is the rule, and it is the rule because mail is read from the
   top.
 - **a patch is a patch.** arriving by mail does not lower the standard it is
-  held to: `code style <coding-style.rst>`_ applies, and so do ``make lint``,
-  ``make test``, ``make boottest`` and ``make kselftest``.
+  held to: `code style <coding-style.rst>`_ applies, and so do ``make lint``
+  and ``make kselftest``.
 
 if enough people want it, this becomes a real mailing list. `patchwork`_ would
 track the patches, and `public-inbox`_ would keep an archive that is
@@ -305,21 +302,18 @@ back first.
 
 the second job, ``build-and-test``, installs the toolchain and then, in order:
 
-``make test``
-   the host suites, the real kernel sources compiled as ordinary linux
-   programs, plus ``checkfmt``, ``checkarch``, the portable build and the
-   checks against other implementations. this is fast, it needs no qemu,
-   and it catches most of what the rest would.
-
 ``make``
-   the kernel and the boot image, with the machine's gcc, nasm and ld.
-
-``make boottest``
-   boot the image headless in qemu, tell its ``/init`` to run nothing, let
-   it power itself off, and check the log and the disk it ran on.
+   the kernel, with the machine's gcc, nasm and ld.
 
 ``make kselftest``
-   boot it again and have its ``/init`` run the selftests in ring 3, as guest.
+   first the host suites, the real kernel sources compiled as ordinary
+   linux programs, plus ``checkfmt``, ``checkarch``, the portable build
+   and the checks against other implementations. they are fast, need no
+   qemu, and catch most of what the rest would. then qemu starts the
+   kernel headless, with the selftests' archive as its initramfs, and its
+   ``/init`` runs them in ring 3, as guest, and last the run checks that
+   the machine powered itself off and that the disk they used was left
+   unmounted and clean.
    a selftest that fails is a promise to programs broken, and the change
    that broke it is what gets fixed: the kernel does not break userspace.
    `kernel selftests <dev-tools/kselftest.rst>`_ has the rest.

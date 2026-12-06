@@ -1,21 +1,24 @@
 VERSION = 0
 PATCHLEVEL = 4
-SUBLEVEL = 10
+SUBLEVEL = 11
 KERNELRELEASE = $(VERSION).$(PATCHLEVEL).$(SUBLEVEL)
 
-# velvet build. needs gcc, nasm, make and python3. `make run` and
-# `make boottest` additionally need qemu.
+# velvet build. needs gcc, nasm, make and python3. `make kselftest`
+# additionally needs qemu and musl-gcc.
 #
 # targets:
-#   make            -> the bootable image, velvet.img
-#   make kernel     -> just the kernel elf, bin/velvet
-#   make philemon   -> fetch and build the loader, into bin/boot/
+#   make            -> the kernel, bin/velvet, and nothing else
+#   make kernel     -> the same
 #   make tools      -> the C build tools, bin/tests/
-#   make run        -> boot it in qemu (CPUS=4, MEM=2G, QEMU_EXTRA=...)
-#   make test       -> the host suites and every checker
-#   make boottest   -> boot it headless, power it off, and check what it left
+#   make kselftest  -> the host suites and every checker, then the
+#                      selftests, in ring 3 on the kernel qemu starts
 #   make kernelrelease -> print the version
 #   make clean
+#
+# what starts the kernel, and what it runs, is a system's to put around
+# it. the kernel is the elf, and what hands it the machine is a loader
+# that speaks its boot protocol or a hypervisor that starts it itself,
+# both in docs/subsystems/boot.rst.
 #
 # building from somewhere else. a tree that ships this kernel builds it
 # out of its own tree, and says where things go rather than letting them
@@ -27,41 +30,20 @@ KERNELRELEASE = $(VERSION).$(PATCHLEVEL).$(SUBLEVEL)
 
 KERNEL := velvet
 
-# the bootable image, and the default target. defined up here with the
-# other names because a prerequisite is expanded where it is written,
-# further down, `all: $(BOOTIMG)` quietly meant `all:` with nothing to do
-BOOTIMG := velvet.img
-
-# and the disk `make run` attaches, for the same reason: `run` names it as
-# a prerequisite long before the rule that builds it, and defined down
-# there it was empty up here, so a fresh checkout's `make run` handed
-# qemu a drive nobody had made
-DISK := disk.img
-
 BINDIR  ?= bin
 OBJROOT ?= obj
 
-# the loader, and the release of him the image is written with. see the
-# rule that fetches him, further down
-include philemon-release.mk
-
-PHILEMON_RELEASE := $(OBJROOT)/philemon
-PHILEMON_SRC ?= $(PHILEMON_RELEASE)
-LOADER := $(BINDIR)/boot/philemon.bin $(BINDIR)/boot/philemon64.bin
+# the disk the selftests run on. defined up here with the other names
+# because a prerequisite is expanded where it is written, and kselftest
+# names it long before the rule that builds it: defined down there, it
+# would be empty up here, and the selftests would run with no disk
+DISK := $(BINDIR)/disk.img
 
 # the host suites and the C tools. the suites and the python checkers find
-# their images under bin/tests/, so `make test` is run with BINDIR left
-# alone; another BINDIR is for building the kernel and its tools, not for
-# testing them
+# their images under bin/tests/, so `make kselftest` is run with BINDIR
+# left alone; another BINDIR is for building the kernel and its tools,
+# not for testing them
 T := $(BINDIR)/tests
-
-# knobs for `make run`. they have to be make variables rather than extra
-# words on the command line, because `make run -smp 4` hands -s -m -p to
-# *make*, and -p means "print the entire database", which is a
-# surprising amount of ukrainian
-CPUS ?= 4
-MEM  ?= 2G
-QEMU_EXTRA ?=
 
 NASM := nasm
 
@@ -153,20 +135,17 @@ OBJ  := $(patsubst %.c,$(OBJDIR)/%.c.o,$(CSRC)) \
         $(patsubst %.S,$(OBJDIR)/%.S.o,$(SSRC)) \
         $(if $(filter x86_64,$(ARCH)),$(OBJDIR)/arch/x86_64/trampoline.c.o,)
 
-.PHONY: all kernel philemon tools run bootimg kernelrelease clean distclean
+.PHONY: all kernel tools kernelrelease clean distclean
 
-# the pc boots from an image philemon wrote, and the kernel on its own
-# is not something a pc can be handed
-all: $(BOOTIMG)
+# the kernel, which is all this tree makes. the archive and the disk the
+# selftests run on are made when they are
+all: kernel
 
 # the `@:` is there so that asking for something already built is quiet.
 # a build that includes this one asks every time, and three lines of
 # "nothing to be done" on every one of its builds would be three lines
 # nobody reads, sitting where a real message would go
 kernel: $(BINDIR)/$(KERNEL)
-	@:
-
-philemon: $(LOADER)
 	@:
 
 kernelrelease:
@@ -271,17 +250,17 @@ SELFTEST_BINS := $(addprefix $(BINDIR)/selftests/,$(SELFTESTS))
 # the tests of what only root may do. each goes on the medium so that only
 # root may run it, which is how /init knows to run it as root rather than
 # as its guest; every other test anyone may run
-SELFTEST_ROOT := fs/blockdev fs/fsck fs/install fs/mknod fs/mount fs/root \
-                 net/dhcp
+SELFTEST_ROOT := busybox/testsuite fs/blockdev fs/fatorphan fs/fatsweep \
+                 fs/fsck fs/mknod fs/mount fs/opens fs/root net/dhcp
 
 # the tests written to say the same on any kernel with the interface
 # this one has: threads, futexes, posix_spawn, what a process has had of
 # the cpus, a process's own directory in /proc and what /proc says of the
 # machine, asked through a libc that has never heard of this kernel.
-# make test runs them as programs on the machine the build is on as
-# well, and each saying ok there is the check that what they ask is
-# answered the same on both
-SELFTEST_BOTH := fs/procself fs/procstat fs/ps mm/meminfo mm/shared \
+# the host target of make kselftest runs them as programs on the machine
+# the build is on as well, and each saying ok there is the check that
+# what they ask is answered the same on both
+SELFTEST_BOTH := fs/procself fs/procstat fs/ps fs/rename mm/meminfo mm/shared \
                  sched/futex sched/pthread sched/robust sched/script \
                  sched/spawn sched/usage
 
@@ -398,97 +377,56 @@ $(RAMDISK): $(SELFTEST_INIT) $(MACHINE_FSCK) $(SELFTEST_BINS) \
 		--mtime=@0 -cf $@ \
 		-C $(abspath $(BINDIR)) --no-recursion $(SELFTEST_TAR)
 
-#
-# the loader is not this tree's. philemon is a project of his own, and
-# the image the tests boot is written with a release of him:
-# philemon-release.mk names it by version, tools/philemon.py clones its
-# tag into obj/philemon/, and his own makefile builds him into
-# bin/boot/. the image's format is his too, so his tools/mkboot.py
-# writes it.
-#
-#   make PHILEMON_URL=../philemon   the same release, out of a local copy
-#   make PHILEMON_SRC=../philemon   that checkout as it is
-#
-# only the image asks for him, so building the kernel alone never
-# fetches anything. the kernel is handed one struct, in rdi, and the
-# protocol is its own, in include/velvet/boot.h; tests/test_boot.c
-# holds his declaration of it against the kernel's. which release, and
-# where it is, are named at the top with the other names, for the reason
-# BOOTIMG is
-#
-# always asked, the way a tree that builds this kernel asks for it: his
-# makefile answers in a moment when nothing changed, and leaves the
-# files alone, so the image is not rewritten for the asking
-$(LOADER) &: philemon-release.mk FORCE
-ifeq ($(PHILEMON_SRC),$(PHILEMON_RELEASE))
-	@python3 tools/philemon.py fetch '$(PHILEMON_SRC)' '$(PHILEMON_URL)' \
-		'$(PHILEMON_VERSION)'
-else
-	@python3 tools/philemon.py local '$(PHILEMON_SRC)'
-endif
-	@$(MAKE) --no-print-directory -C $(PHILEMON_SRC) \
-		BINDIR=$(abspath $(BINDIR)/boot) OBJROOT=$(abspath $(OBJROOT)/loader)
+# busybox, the programs 0.4.11 holds the kernel to, by the release
+# release.mk names: fetched once, checked by its sum, built from its own
+# defconfig with musl, for any x86_64, and installed with a link for
+# each of its programs. tools/busybox.py says what of the defconfig is
+# changed, and why
+include $(SELFTEST_DIR)/busybox/release.mk
+BUSYBOX_ROOT := $(BINDIR)/busyboxroot
+BUSYBOX := $(BUSYBOX_ROOT)/bin/busybox
 
-$(BOOTIMG): $(LOADER) $(BINDIR)/$(KERNEL) $(RAMDISK)
-	@python3 $(PHILEMON_SRC)/tools/mkboot.py $@ $(LOADER) \
-		$(BINDIR)/$(KERNEL) $(RAMDISK)
+$(BUSYBOX): $(SELFTEST_DIR)/busybox/release.mk tools/busybox.py
+	@python3 tools/busybox.py $(OBJROOT)/busybox $(BUSYBOX_ROOT) \
+		'$(MUSL_GCC)' '$(HOSTCC)' '$(MACHINE_CPU)' '$(BUSYBOX_URL)'
 
-bootimg: $(BOOTIMG)
+# and its own testsuite, which busybox.py installs beside it, run here
+# in a chroot of the same tree: what the build machine says of each test,
+# which busybox/testsuite holds the machine to, but for the ones in
+# busybox/failures
+BUSYBOX_HOST := $(BINDIR)/busybox-host.txt
 
-# two drives: the one philemon is on, and the one with the files. the
-# boot image goes first and is named as the boot device twice over:
-# `order=c` so the bios does not go looking for a floppy it has not got,
-# and a bootindex on each so the order is not left to chance.
-#
-# the kernel does not care which is which: it tries every drive until one
-# has a filesystem it recognises, and the boot image has none
-#   make run            four cpus, 2G
-#   make run CPUS=1     one, which must always still work
-#   make run MEM=512M QEMU_EXTRA="-d int"
-#
-# ports 5555 (tcp) and 5556 (udp) are forwarded in from the host, so a
-# program running *inside* can be reached from outside. without them the
-# guest can only ever make outbound connections, which tests half of tcp
-# and none of a server.
-#
-# and the forward is the *only* way in. qemu's user-mode networking is a
-# userspace nat, so 10.0.2.15 is not an address the host can route to:
-# `nc -u 10.0.2.15 5556` from outside goes nowhere at all, silently,
-# which looks exactly like a guest that is ignoring its own port. it is
-# `nc -u localhost 5556` that arrives
-run: $(BOOTIMG) $(DISK)
-	qemu-system-x86_64 -M q35 -m $(MEM) -smp $(CPUS) -serial stdio \
-		-boot order=c \
-		-drive id=boot,file=$(BOOTIMG),format=raw,if=none \
-		-device ide-hd,drive=boot,bus=ide.0,bootindex=0 \
-		-drive id=data,file=$(DISK),format=raw,if=none \
-		-device ide-hd,drive=data,bus=ide.1,bootindex=1 \
-		-netdev user,id=n0,hostfwd=tcp::5555-:5555,hostfwd=udp::5556-:5556 \
-		-device e1000,netdev=n0 \
-		$(QEMU_EXTRA)
+$(BUSYBOX_HOST): $(BUSYBOX) $(SELFTEST_DIR)/busybox/host.py
+	@python3 $(SELFTEST_DIR)/busybox/host.py $(BUSYBOX_ROOT) $@
 
 # the disk, which is a real filesystem rather than an archive: built out
-# of whatever is in base/diskroot/, with the programs linked against
-# musl's shared library and the machine's own libc's, and their loaders
-# and libraries, beside it, and attached to qemu as a second drive. it
-# is deliberately NOT rebuilt by `make run` once it exists: the whole
-# point is that what you write to it stays written, and regenerating it
-# every boot would quietly undo that. `make disk` starts over when you
-# want a clean one.
+# of whatever is in base/diskroot/, with busybox installed on it the way
+# it installs itself, the programs linked against musl's shared library
+# and the machine's own libc's, and their loaders and libraries, beside
+# it, and attached to qemu as the machine's one drive. the selftests
+# run on a fresh copy of it each time, so nothing writes to this one.
 #
 # three partitions: the system, somewhere to *work* that is not the
 # system, and a fat32 one, so the partition scan has something of another
-# kind to find. the system partition is built by the C formatter, so the
-# disk the machine boots is a real ext4, extents and all. the work image
-# is made smaller than the partition it goes in, and that is deliberate:
-# 8 MiB of filesystem inside 24 MiB of partition is exactly the situation
-# the resize call exists for, so `make run` boots a machine with
-# something to grow
+# kind to find, with clusters enough to be fat32 by the specification's
+# count, which the check after a shutdown holds it to. the system
+# partition is built by the C formatter, so the disk the machine runs on
+# is a real ext4, extents and all. the work image is made smaller than
+# the partition it goes in, and that is deliberate: 8 MiB of filesystem
+# inside 24 MiB of partition is exactly the situation the resize call
+# exists for, so the machine has something to grow. the sizes are here,
+# so a disk made before this file last changed is made again
 $(DISK): $(T)/mkext4 tools/mkfat.py tools/mkdisk.py $(MACHINE_LOADER) \
-         $(MACHINE_DYNAMIC) $(MACHINE_NATIVE) \
+         $(MACHINE_DYNAMIC) $(MACHINE_NATIVE) $(BUSYBOX) GNUmakefile \
+         $(BUSYBOX_HOST) $(SELFTEST_DIR)/busybox/failures \
          $(shell find base/diskroot -type f 2>/dev/null)
 	@rm -rf $(BINDIR)/diskroot
 	@cp -r base/diskroot $(BINDIR)/diskroot
+	@cp -a $(BUSYBOX_ROOT)/. $(BINDIR)/diskroot/
+	@install -m 0644 $(BUSYBOX_HOST) \
+		$(BINDIR)/diskroot/usr/lib/busybox/host.txt
+	@install -m 0644 $(SELFTEST_DIR)/busybox/failures \
+		$(BINDIR)/diskroot/usr/lib/busybox/failures
 	@mkdir -p $(BINDIR)/diskroot/bin $(BINDIR)/diskroot/lib
 	@install -m 0755 $(MACHINE_DYNAMIC) $(MACHINE_NATIVE) \
 		$(BINDIR)/diskroot/bin/
@@ -503,14 +441,9 @@ $(DISK): $(T)/mkext4 tools/mkfat.py tools/mkdisk.py $(MACHINE_LOADER) \
 	@$(T)/mkext4 $(BINDIR)/diskroot.img $(BINDIR)/diskroot 32 >/dev/null
 	@$(T)/mkext4 $(BINDIR)/work.img $(BINDIR)/workroot 8 work >/dev/null
 	@dd if=/dev/zero of=$(BINDIR)/work.img bs=1M count=0 seek=24 2>/dev/null
-	@python3 tools/mkfat.py  $(BINDIR)/compendium.img base/diskroot 24 >/dev/null
+	@python3 tools/mkfat.py  $(BINDIR)/compendium.img base/diskroot 36 >/dev/null
 	@python3 tools/mkdisk.py $@ gpt $(BINDIR)/diskroot.img:linux $(BINDIR)/work.img:work \
 		$(BINDIR)/compendium.img:fat32
-
-.PHONY: disk
-disk:
-	@rm -f $(DISK)
-	@$(MAKE) --no-print-directory $(DISK)
 
 #
 # the testable guts of the kernel are deliberately split from the parts
@@ -529,7 +462,7 @@ TEST_BINS := $(T)/kprintf $(T)/mm $(T)/buddy $(T)/slab \
              $(T)/addrspace $(T)/process \
              $(T)/tty $(T)/acpi $(T)/pci \
              $(T)/keyboard $(T)/serial \
-             $(T)/fat32 $(T)/vfs $(T)/boot \
+             $(T)/fat32 $(T)/vfs $(T)/boot $(T)/pvh \
              $(T)/locks $(T)/path \
              $(T)/pipe $(T)/bcache $(T)/ramfs \
              $(T)/ext4 $(T)/part $(T)/console \
@@ -541,7 +474,7 @@ TEST_BINS := $(T)/kprintf $(T)/mm $(T)/buddy $(T)/slab \
              $(T)/epoch $(T)/pressure $(T)/hash $(T)/chacha20 \
              $(T)/loadavg \
              $(T)/random \
-             $(T)/crash \
+             $(T)/crash $(T)/fatcrash \
              $(T)/resize $(T)/switch \
              $(T)/proc $(T)/meminfo $(T)/cpuinfo
 
@@ -579,6 +512,8 @@ $(T)/pci:      tests/test_pci.c      drivers/pci.c \
                lib/string.c
 $(T)/acpi:     tests/test_acpi.c     arch/x86_64/acpi.c \
                lib/string.c
+$(T)/pvh:      tests/test_pvh.c      arch/x86_64/pvh.c arch/x86_64/acpi.c \
+               lib/string.c
 $(T)/tty:      tests/test_tty.c      sched/spinlock.c \
                drivers/tty.c drivers/termios.c drivers/pty.c fs/pipe.c \
                arch/x86_64/uaccess.c sched/process.c sched/signal.c \
@@ -600,6 +535,7 @@ $(T)/locks:    LDLIBS = -pthread
 $(T)/path:     tests/test_path.c     fs/path.c
 $(T)/pipe:     tests/test_pipe.c     fs/pipe.c fs/file.c \
                sched/spinlock.c lib/string.c
+$(T)/pipe:     LDLIBS = -pthread
 $(T)/ramfs:    tests/test_ramfs.c    fs/ramfs.c \
                sched/spinlock.c lib/string.c
 $(T)/bcache:   tests/test_bcache.c   fs/bcache.c \
@@ -683,6 +619,9 @@ $(T)/crash:    tests/test_crash.c    fs/ext4.c \
                fs/jbd2.c \
                tools/mkfs.c tools/fsck.c \
                lib/string.c
+# and on fat, which has no log: what the next mount makes of a volume
+# the machine stopped writing to after every write of some work
+$(T)/fatcrash: tests/test_fatcrash.c fs/fat32.c lib/string.c
 # growing a filesystem onto a disk bigger than the one it was made for.
 # the formatter, the driver and the checker again, and for the same
 # reason: what is under test is whether a resize leaves a filesystem,
@@ -737,12 +676,9 @@ $(T)/pressure: tests/test_pressure.c mm/pressure.c
 $(T)/vfs:      tests/test_vfs.c      fs/vfs.c fs/file.c fs/dev.c \
                fs/ramdisk.c fs/ramfs.c fs/path.c sched/spinlock.c mm/shared.c \
                lib/string.c
-# the protocol as the kernel declares it against the loader's own header,
-# field by field, since the two describe the same bytes and neither can
-# include the other's. his header is his release's, so the suite is
-# built after he is fetched
-$(T)/boot:     tests/test_boot.c     include/velvet/boot.h $(LOADER)
-$(T)/boot:     HOSTFLAGS += -I$(PHILEMON_SRC)/include
+# the protocol as the kernel declares it, held field by field to the
+# offsets revision 1 gives it, which are the bytes a loader writes
+$(T)/boot:     tests/test_boot.c     include/velvet/boot.h
 $(T)/gdt:      tests/test_gdt.c      arch/x86_64/gdt.c
 $(T)/gdt:      SRCS = tests/test_gdt.c
 $(T)/keyboard: tests/test_keyboard.c drivers/keyboard.c \
@@ -757,7 +693,7 @@ $(T)/serial:   tests/test_serial.c   drivers/serial.c \
 # they are compiled one at a time with -MMD and the .d files are
 # included; the tests are compiled straight to a binary in one step and
 # had no header prerequisites at all. so editing a header and running
-# `make test` ran the *previous* binaries and reported them passing,
+# the suites ran the *previous* binaries and reported them passing,
 # which is the worst possible failure for a test suite, since it is
 # indistinguishable from the change being harmless.
 #
@@ -801,7 +737,6 @@ toolcheck: $(TOOL_BINS) $(BINDIR)/$(KERNEL) $(RAMDISK) ext4-image
 hashcheck: $(T)/hash
 	@python3 tools/hashcheck.py
 
-.PHONY: test
 # the fat32 suite runs against a real filesystem rather than a fixture,
 # so it gets a throwaway image built by the same tool that builds the
 # real one. rebuilt every time, without fail: the tests write to it, and
@@ -860,77 +795,6 @@ ext4-image: $(T)/mkext4
 # what keeps the driver honest about reading both
 	@$(T)/mkext4 $(T)/ext4.img $(T)/ext4root 16 >/dev/null
 
-# the kernel itself is a prerequisite, and that is not decoration. twice
-# now every host suite has passed while the kernel did not link: disk.c
-# is compiled into no host test, so nothing but building the real thing
-# catches a missing function there. and the boot image, because the boot
-# test and the selftests boot it, and a run of the suites that never
-# wrote one would not notice when one could not be written
-test: checkfmt checkarch portable-check $(BINDIR)/$(KERNEL) $(BOOTIMG) \
-      $(RAMDISK) $(TEST_BINS) $(TOOL_BINS) \
-      fat32-image ext4-image part-images
-	@fail=0; \
-	for t in $(TEST_BINS); do \
-		printf '  %-10s ' "$$(basename $$t)"; \
-		case $$t in *fat32) arg=$(T)/fat32.img;; \
-			*elf) arg=$(SELFTEST_INIT);; *) arg=;; esac; \
-		if out=$$(./$$t $$arg 2>&1); then \
-			echo 'ok'; \
-		else \
-			echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-		fi; \
-	done; \
-	printf '  %-10s ' fatfsck; \
-	if out=$$(python3 tools/readfat.py $(T)/fat32.img 2>&1); then \
-		echo 'ok'; \
-	else \
-		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-	fi; \
-	printf '  %-10s ' fsckcheck; \
-	if out=$$(python3 tools/fsckcheck.py 2>&1); then \
-		echo 'ok'; \
-	else \
-		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-	fi; \
-	printf '  %-10s ' fsck; \
-	if out=$$(python3 tools/readext4.py $(T)/ext4.img 2>&1); then \
-		echo 'ok'; \
-	else \
-		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-	fi; \
-	printf '  %-10s ' mkfsck; \
-	if out=$$(python3 tools/readext4.py $(T)/mkfs.img 2>&1); then \
-		echo 'ok'; \
-	else \
-		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-	fi; \
-	printf '  %-10s ' growcheck; \
-	if out=$$(python3 tools/readext4.py $(T)/resize.img 2>&1); then \
-		echo 'ok'; \
-	else \
-		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-	fi; \
-	printf '  %-10s ' toolcheck; \
-	if out=$$(python3 tools/toolcheck.py 2>&1); then \
-		echo 'ok'; \
-	else \
-		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-	fi; \
-	printf '  %-10s ' hashcheck; \
-	if out=$$(python3 tools/hashcheck.py 2>&1); then \
-		echo 'ok'; \
-	else \
-		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-	fi; \
-	for t in $(SELFTEST_BOTH); do \
-		printf '  %-10s ' "$$t"; \
-		if out=$$(./$(BINDIR)/selftests/$$t 2>&1); then \
-			echo 'ok'; \
-		else \
-			echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
-		fi; \
-	done; \
-	if [ $$fail -eq 0 ]; then echo '  all suites passed'; else exit 1; fi
 
 # the ext2 image is checked *after* the suite has finished writing to
 # it, by a reader written from the on-disk layout rather than from the
@@ -1016,22 +880,99 @@ arch-check:
 	 done
 	@echo "  arch-check  ok: $(ARCH) compiles. whether it is correct still needs a machine"
 
-# boot the image, power it off, and check the disk it ran on. needs qemu
-.PHONY: boottest
-boottest: $(BOOTIMG) $(T)/mkext4 $(T)/fsckext4
-	./tools/boottest.sh $(BOOTIMG)
-
-# the selftests, run where a program is run: the image booted headless
-# with a fresh copy of the disk `make run` boots, its /init told which to
-# run, each run as guest, and every result read back as TAP. needs qemu.
+# the selftests, run where a program is run: the kernel started headless
+# by qemu, with the archive as its initramfs and a fresh copy of the disk
+# as its one drive, the archive's /init told which to
+# run, each run as guest, and every result read back as TAP. then the
+# machine powering itself off, and that copy of the disk checked on the
+# build machine by fsckext4 and readext4.py. needs qemu.
 #
-#   make kselftest                  every test
+# the host suites and every checker are a target too, host, and the
+# first: a tree they fail on is not worth starting a machine for, and
+# one target of the selftests is not worth half a minute of them
+#
+#   make kselftest                  the host suites, then every test
 #   make kselftest TARGETS=sched    the tests of one subsystem
-TARGETS ?= $(sort $(patsubst %/,%,$(dir $(SELFTESTS))))
+#   make kselftest TARGETS=host     the host suites and nothing else
+TARGETS ?= host $(sort $(patsubst %/,%,$(dir $(SELFTESTS))))
+
+# what the host target needs built. the kernel itself is one, and that is
+# not decoration. twice now every host suite has passed while the kernel
+# did not link: disk.c is compiled into no host test, so nothing but
+# building the real thing catches a missing function there
+HOST_CHECKS := checkfmt checkarch portable-check $(BINDIR)/$(KERNEL) \
+               $(RAMDISK) $(TEST_BINS) $(TOOL_BINS) \
+               fat32-image ext4-image part-images
 
 .PHONY: kselftest
-kselftest: $(BOOTIMG) $(DISK)
-	@python3 $(SELFTEST_DIR)/run_kselftest.py --disk $(DISK) $(BOOTIMG) \
+kselftest: $(if $(filter host,$(TARGETS)),$(HOST_CHECKS)) \
+           $(BINDIR)/$(KERNEL) $(RAMDISK) $(DISK) $(T)/fsckext4
+ifneq ($(filter host,$(TARGETS)),)
+	@fail=0; \
+	for t in $(TEST_BINS); do \
+		printf '  %-10s ' "$$(basename $$t)"; \
+		case $$t in *fat32) arg=$(T)/fat32.img;; \
+			*elf) arg=$(SELFTEST_INIT);; *) arg=;; esac; \
+		if out=$$(./$$t $$arg 2>&1); then \
+			echo 'ok'; \
+		else \
+			echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+		fi; \
+	done; \
+	printf '  %-10s ' fatfsck; \
+	if out=$$(python3 tools/readfat.py $(T)/fat32.img 2>&1); then \
+		echo 'ok'; \
+	else \
+		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+	fi; \
+	printf '  %-10s ' fsckcheck; \
+	if out=$$(python3 tools/fsckcheck.py 2>&1); then \
+		echo 'ok'; \
+	else \
+		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+	fi; \
+	printf '  %-10s ' fsck; \
+	if out=$$(python3 tools/readext4.py $(T)/ext4.img 2>&1); then \
+		echo 'ok'; \
+	else \
+		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+	fi; \
+	printf '  %-10s ' mkfsck; \
+	if out=$$(python3 tools/readext4.py $(T)/mkfs.img 2>&1); then \
+		echo 'ok'; \
+	else \
+		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+	fi; \
+	printf '  %-10s ' growcheck; \
+	if out=$$(python3 tools/readext4.py $(T)/resize.img 2>&1); then \
+		echo 'ok'; \
+	else \
+		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+	fi; \
+	printf '  %-10s ' toolcheck; \
+	if out=$$(python3 tools/toolcheck.py 2>&1); then \
+		echo 'ok'; \
+	else \
+		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+	fi; \
+	printf '  %-10s ' hashcheck; \
+	if out=$$(python3 tools/hashcheck.py 2>&1); then \
+		echo 'ok'; \
+	else \
+		echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+	fi; \
+	for t in $(SELFTEST_BOTH); do \
+		printf '  %-10s ' "$$t"; \
+		if out=$$(./$(BINDIR)/selftests/$$t 2>&1); then \
+			echo 'ok'; \
+		else \
+			echo 'FAILED'; echo "$$out" | sed 's/^/    /'; fail=1; \
+		fi; \
+	done; \
+	if [ $$fail -eq 0 ]; then echo '  all suites passed'; else exit 1; fi
+endif
+	@python3 $(SELFTEST_DIR)/run_kselftest.py --disk $(DISK) \
+		--fsck $(T)/fsckext4 $(BINDIR)/$(KERNEL) $(RAMDISK) \
 		$(filter $(addsuffix /%,$(TARGETS)),$(SELFTESTS))
 
 clean:

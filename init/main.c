@@ -144,9 +144,11 @@ void kmain(const struct boot_handoff *handoff)
     kprintf_to_console(false);
 
     kprintf("velvet v%s\n", VELVET_VERSION);
-    kprintf("framebuffer : %ux%u @ %u bpp, pitch %lu bytes, at %016lx\n",
-            fb->width, fb->height, fb->bpp, fb->pitch, fb->address);
-    kprintf("font        : the vga 8x16, from linux\n");
+    if (fb->width != 0) {
+        kprintf("framebuffer : %ux%u @ %u bpp, pitch %lu bytes, at %016lx\n",
+                fb->width, fb->height, fb->bpp, fb->pitch, fb->address);
+        kprintf("font        : the vga 8x16, from linux\n");
+    }
     kprintf("kernel      : loaded at %p\n", (void *)kmain);
 
     pmm_init();

@@ -75,8 +75,29 @@ int main(void)
     for (int i = 0; i < 40; i++) {
         strcat(deep, "d/");
     }
-    CHECK(!path_resolve("/", deep, big, sizeof big),
-          "a path with more components than the test keeps is refused, not folded");
+    CHECK(path_resolve("/", deep, big, sizeof big) && strlen(big) == 80
+          && strncmp(big, "/d/d/d/", 7) == 0,
+          "a path forty names deep is as deep as it is, nothing folded");
+    CHECK(path_resolve("/", "/a/b/../../../c/./d/..", big, sizeof big)
+          && strcmp(big, "/c") == 0,
+          "and .. takes it back a name at a time, to the root and no "
+          "further");
+
+    /*
+     * one name as long as a filesystem keeps one, and one longer, which
+     * no filesystem below could have
+     */
+    char arr_name[PATH_NAME_MAX + 3] = "/";
+    char arr_out[PATH_NAME_MAX + 8];
+    memset(arr_name + 1, 'n', PATH_NAME_MAX);
+    arr_name[PATH_NAME_MAX + 1] = '\0';
+    CHECK(path_resolve("/", arr_name, arr_out, sizeof arr_out)
+          && strlen(arr_out) == PATH_NAME_MAX + 1,
+          "a name of 255 bytes is one name, however long");
+    arr_name[PATH_NAME_MAX + 1] = 'n';
+    arr_name[PATH_NAME_MAX + 2] = '\0';
+    CHECK(!path_resolve("/", arr_name, arr_out, sizeof arr_out),
+          "and one longer is refused");
 
 
 

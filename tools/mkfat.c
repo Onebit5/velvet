@@ -16,6 +16,7 @@
 #include <velvet/fat32.h>
 
 #define SECTOR          512
+#define NAMES_MAX       4096            /* in one directory */
 #define RESERVED        32      /* boot, fsinfo, backup, and room to spare */
 #define NUM_FATS        2
 #define SEC_PER_CLUSTER 1
@@ -187,13 +188,17 @@ static int list(const char *dir, char names[][256], int max)
 {
     DIR *d = opendir(dir);
     if (d == NULL) {
-        return 0;
+        return -1;
     }
     int count = 0;
     struct dirent *e;
-    while ((e = readdir(d)) != NULL && count < max) {
+    while ((e = readdir(d)) != NULL) {
         if (e->d_name[0] == '.') {
             continue;
+        }
+        if (count == max) {
+            closedir(d);
+            return -1;
         }
         snprintf(names[count++], 256, "%s", e->d_name);
     }
@@ -213,8 +218,20 @@ static int list(const char *dir, char names[][256], int max)
 
 static void copy_tree(const char *host_dir, const char *fs_dir)
 {
-    static char names[512][256];
-    int count = list(host_dir, names, 512);
+    /*
+     * a list of its own, never a static one: this is in the middle of
+     * the parent's list when it copies a child, and a list the child
+     * wrote over sent the parent on through the child's names
+     */
+    char (*names)[256] = malloc(NAMES_MAX * sizeof *names);
+    int count = (names != NULL) ? list(host_dir, names, NAMES_MAX) : -1;
+    if (count < 0) {
+        fprintf(stderr, "mkfat: cannot list %s, or it holds more than %d "
+                "names\n", host_dir, NAMES_MAX);
+        problems++;
+        free(names);
+        return;
+    }
 
     for (int i = 0; i < count; i++) {
         char from[2048], to[2048];
@@ -224,6 +241,8 @@ static void copy_tree(const char *host_dir, const char *fs_dir)
 
         struct stat st;
         if (stat(from, &st) != 0) {
+            fprintf(stderr, "mkfat: cannot read %s\n", from);
+            problems++;
             continue;
         }
         if (S_ISDIR(st.st_mode)) {
@@ -264,6 +283,7 @@ static void copy_tree(const char *host_dir, const char *fs_dir)
         }
         fclose(src);
     }
+    free(names);
 }
 
 int main(int argc, char **argv)

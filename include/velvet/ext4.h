@@ -96,6 +96,7 @@ struct ext4 {
     uint32_t blocks_count;
     uint32_t free_blocks;
     uint32_t free_inodes;
+    uint32_t u_last_orphan;       /* the newest file left whole with no name */
     uint32_t first_data_block;
     uint32_t blocks_per_group;
     uint32_t inodes_per_group;
@@ -204,8 +205,33 @@ bool ext4_symlink(struct ext4 *fs, const char *path, const char *target,
 bool ext4_unlink(struct ext4 *fs, const char *path);
 bool ext4_rmdir(struct ext4 *fs, const char *path);
 
-/* a name moves; the file does not. */
+/*
+ * a file still open when its last name goes is not freed with the name:
+ * ext4_unlink_keep() takes the name and the link and leaves the file
+ * whole, at a link count of 0, and ext4_forget() frees it, by its inode,
+ * once nothing holds it any more. whoever opens files keeps the count
+ */
+bool ext4_unlink_keep(struct ext4 *fs, const char *path);
+bool ext4_forget(struct ext4 *fs, uint32_t u_ino);
+
+/*
+ * a file kept that way is on the disk's list of orphans until it is
+ * forgotten, so a machine that stops while one is held leaves it on the
+ * list rather than leaving an inode nothing names. this frees every file
+ * on the list, which is what a mount does once the log is replayed: the
+ * number freed, or -1 when the list could not be read to the end
+ */
+int64_t ext4_free_orphans(struct ext4 *fs);
+
+/*
+ * a name moves; the file does not. onto a name that is taken, what had
+ * it loses it, in the same transaction, the way an unlink takes a name:
+ * a file for a file, and an empty directory for a directory. the file
+ * that lost it is freed, or with ext4_rename_keep(), for one something
+ * holds, kept as an orphan, as ext4_unlink_keep() keeps one
+ */
 bool ext4_rename(struct ext4 *fs, const char *from, const char *to);
+bool ext4_rename_keep(struct ext4 *fs, const char *from, const char *to);
 
 bool ext4_chmod(struct ext4 *fs, const char *path, uint32_t mode);
 bool ext4_chown(struct ext4 *fs, const char *path, uint32_t uid, uint32_t gid);

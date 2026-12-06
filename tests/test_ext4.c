@@ -589,8 +589,85 @@ int main(void)
           "and it can move to another directory");
     CHECK(ext4_lookup(&fs, "notes/moved.txt", &f), "arriving there");
     CHECK(f.ino == same_ino, "still the same inode");
-    CHECK(!ext4_rename(&fs, "notes/moved.txt", "hello.txt"),
-          "but not onto a name already taken");
+
+    /*
+     * onto a name that is taken: what had it loses it, in the same
+     * transaction, freed, or kept as an orphan while something holds it,
+     * a file for a file and an empty directory for a directory. and a
+     * directory moved to another parent names it in its .., and the
+     * parents' counts follow it, which the checker holds them to
+     */
+    {
+        static uint8_t s_arr_old[3000];
+        memset(s_arr_old, 'o', sizeof s_arr_old);
+        struct ext4_file taken, mover, held, kept;
+        CHECK(ext4_create(&fs, "taken.txt", 0644, 0, 0, &taken)
+              && ext4_write(&fs, &taken, 0, s_arr_old, sizeof s_arr_old)
+                 == (int64_t)sizeof s_arr_old
+              && ext4_create(&fs, "mover.txt", 0644, 0, 0, &mover)
+              && ext4_write(&fs, &mover, 0, "moved\n", 6) == 6,
+              "a name is taken, and another file is made");
+        uint32_t u_free = fs.free_blocks;
+        uint32_t u_free_inodes = fs.free_inodes;
+        CHECK(ext4_rename(&fs, "mover.txt", "taken.txt")
+              && ext4_lookup(&fs, "taken.txt", &f) && f.ino == mover.ino
+              && f.size == 6 && !ext4_lookup(&fs, "mover.txt", &f),
+              "a file renamed onto the taken name has it");
+        CHECK(fs.free_inodes == u_free_inodes + 1
+              && fs.free_blocks > u_free && fsck_clean(&fs, &fd),
+              "and the file that had it is freed, and the disk is clean");
+
+        CHECK(ext4_create(&fs, "held.txt", 0644, 0, 0, &held)
+              && ext4_write(&fs, &held, 0, s_arr_old, sizeof s_arr_old)
+                 == (int64_t)sizeof s_arr_old
+              && ext4_create(&fs, "keeper.txt", 0644, 0, 0, &kept)
+              && ext4_rename_keep(&fs, "keeper.txt", "held.txt")
+              && ext4_lookup(&fs, "held.txt", &f) && f.ino == kept.ino,
+              "one renamed onto a name a held file has takes it");
+        uint8_t arr_got[sizeof s_arr_old];
+        CHECK(fs.u_last_orphan == held.ino
+              && ext4_read(&fs, &held, 0, arr_got, sizeof arr_got)
+                 == (int64_t)sizeof arr_got
+              && memcmp(arr_got, s_arr_old, sizeof arr_got) == 0
+              && fsck_clean(&fs, &fd),
+              "and the held one is an orphan, still read through what "
+              "holds it");
+        CHECK(ext4_forget(&fs, held.ino) && fs.u_last_orphan == 0
+              && fsck_clean(&fs, &fd),
+              "until it is forgotten");
+
+        CHECK(ext4_mkdir(&fs, "empty-dir", 0755, 0, 0)
+              && ext4_mkdir(&fs, "full-dir", 0755, 0, 0)
+              && ext4_create(&fs, "full-dir/in.txt", 0644, 0, 0, &f)
+              && ext4_mkdir(&fs, "mover-dir", 0755, 0, 0)
+              && ext4_create(&fs, "mover-dir/inside.txt", 0644, 0, 0, &f),
+              "directories are made, one empty, two not");
+        CHECK(!ext4_rename(&fs, "mover-dir", "full-dir")
+              && !ext4_rename(&fs, "taken.txt", "empty-dir")
+              && !ext4_rename(&fs, "mover-dir", "taken.txt"),
+              "a directory is not renamed onto one with names in it, nor "
+              "a file onto a directory, nor a directory onto a file");
+        CHECK(ext4_rename(&fs, "mover-dir", "empty-dir")
+              && ext4_lookup(&fs, "empty-dir/inside.txt", &f)
+              && !ext4_lookup(&fs, "mover-dir", &f) && fsck_clean(&fs, &fd),
+              "a directory renamed onto an empty one has its name");
+        CHECK(ext4_rename(&fs, "empty-dir", "full-dir/moved-dir")
+              && ext4_lookup(&fs, "full-dir/moved-dir/inside.txt", &f)
+              && fsck_clean(&fs, &fd),
+              "and moved into another, names it in its .., and the counts "
+              "of both parents follow it");
+        CHECK(ext4_rename(&fs, "full-dir/moved-dir", "notes/moved-dir")
+              && ext4_mkdir(&fs, "notes/last-dir", 0755, 0, 0)
+              && ext4_rename(&fs, "notes/moved-dir", "notes/last-dir")
+              && fsck_clean(&fs, &fd),
+              "from one directory to another, and onto an empty one there");
+        CHECK(ext4_mkdir(&fs, "notes/last-dir/deeper", 0755, 0, 0)
+              && !ext4_rename(&fs, "notes/last-dir", "notes/last-dir/deeper/x")
+              && !ext4_rename(&fs, "notes/last-dir", "notes/last-dir/x")
+              && ext4_lookup(&fs, "notes/last-dir/inside.txt", &f)
+              && fsck_clean(&fs, &fd),
+              "and never into itself, or anywhere under itself");
+    }
 
 
     {
@@ -608,6 +685,95 @@ int main(void)
     }
 
 
+
+    /*
+     * a directory grown a block at a time, with a block of another file
+     * taken between each, until its runs no longer fit in its inode and
+     * its extent tree has an index node above them, as a directory that
+     * has names made and removed in it for a while does. the checker
+     * reads it the way the driver does, every name in it reached
+     */
+    {
+        static const uint8_t s_arr_block[1024];
+        char arr_name[64 + 210];
+        bool b_made = ext4_mkdir(&fs, "deep", 0755, 0, 0);
+        for (int i_at = 0; b_made && i_at < 64; i_at++) {
+            struct ext4_file spacer;
+            snprintf(arr_name, sizeof arr_name, "deep/%0200d", i_at);
+            b_made = ext4_create(&fs, arr_name, 0644, 0, 0, &f);
+            snprintf(arr_name, sizeof arr_name, "spacer-%d", i_at);
+            b_made = b_made
+                     && ext4_create(&fs, arr_name, 0644, 0, 0, &spacer)
+                     && ext4_write(&fs, &spacer, 0, s_arr_block,
+                                   sizeof s_arr_block)
+                        == (int64_t)sizeof s_arr_block;
+        }
+        snprintf(arr_name, sizeof arr_name, "deep/%0200d", 63);
+        CHECK(b_made && ext4_lookup(&fs, arr_name, &f),
+              "a directory grows a block at a time, between another "
+              "file's blocks, and its last name is found");
+        CHECK(fsck_clean(&fs, &fd),
+              "and the checker reads it through the index node its runs "
+              "need, and calls the disk clean");
+    }
+
+
+
+    /*
+     * files whose last names go while something holds them: whole, on
+     * the list of orphans, read through what holds them, and off the list
+     * when they are forgotten, from the middle of it as well as its head.
+     * and a machine that stops with one still held: a second mount of
+     * the image, with the first one simply abandoned, is the next boot,
+     * and it frees what was left on the list
+     */
+    {
+        static uint8_t s_arr_put[5000], s_arr_got[5000];
+        for (size_t sz_at = 0; sz_at < sizeof s_arr_put; sz_at++) {
+            s_arr_put[sz_at] = (uint8_t)(sz_at * 7 + 1);
+        }
+        uint32_t u_free = fs.free_blocks;
+        uint32_t u_free_inodes = fs.free_inodes;
+        struct ext4_file older, newer;
+        CHECK(ext4_create(&fs, "orphan-older.bin", 0644, 0, 0, &older)
+              && ext4_write(&fs, &older, 0, s_arr_put, 5000) == 5000
+              && ext4_create(&fs, "orphan-newer.bin", 0644, 0, 0, &newer)
+              && ext4_write(&fs, &newer, 0, s_arr_put, 5000) == 5000,
+              "two files are made");
+        CHECK(fs.u_last_orphan == 0 && ext4_unlink_keep(&fs, "orphan-older.bin")
+              && ext4_unlink_keep(&fs, "orphan-newer.bin"),
+              "and lose their names while they are held");
+        CHECK(!ext4_lookup(&fs, "orphan-older.bin", &f)
+              && !ext4_lookup(&fs, "orphan-newer.bin", &f)
+              && fs.u_last_orphan == newer.ino,
+              "the names are gone, and the newest is the head of the list");
+        CHECK(ext4_read(&fs, &older, 0, s_arr_got, 5000) == 5000
+              && memcmp(s_arr_got, s_arr_put, 5000) == 0,
+              "what was in one still reads through what holds it");
+        CHECK(fs.free_blocks < u_free && fs.free_inodes < u_free_inodes,
+              "and nothing of either is free");
+        CHECK(fsck_clean(&fs, &fd),
+              "the checker calls a disk with orphans on its list clean");
+        CHECK(ext4_forget(&fs, older.ino) && fs.u_last_orphan == newer.ino
+              && fsck_clean(&fs, &fd),
+              "the older one comes off the middle of the list, and what is "
+              "left is still a list");
+
+        struct ext4 next;
+        CHECK(ext4_mount(&next, img_read, img_write, &fd),
+              "the image mounts again, as if the machine had stopped");
+        ext4_set_sync(&next, host_sync);
+        ext4_set_clock(&next, fixed_clock);
+        CHECK(ext4_start_journal(&next) && next.u_last_orphan == newer.ino,
+              "with the one still held on its list");
+        CHECK(ext4_free_orphans(&next) == 1 && next.u_last_orphan == 0,
+              "which that mount frees");
+        CHECK(next.free_blocks == u_free && next.free_inodes == u_free_inodes,
+              "and every block and inode the two had is free again");
+        CHECK(ext4_free_orphans(&next) == 0 && fsck_clean(&next, &fd),
+              "and the list is empty, and the disk clean");
+        CHECK(ext4_stop_journal(&next), "and that mount closes");
+    }
 
     {
         /*
@@ -637,7 +803,7 @@ int main(void)
          * and unmounted properly, which is the last thing a filesystem
          * ever does and the only thing that makes its log empty.
          *
-         * it matters here beyond tidiness: `make test` hands this image
+         * it matters here beyond tidiness: the host suites hand this image
          * to tools/readext4.py afterwards, and what that reader should
          * find is a filesystem somebody *finished with*, a log
          * holding nothing and a superblock not asking to be recovered.

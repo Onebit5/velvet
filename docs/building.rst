@@ -1,65 +1,62 @@
 building
 ========
 
-velvet builds with a normal toolchain and boots in qemu. there is no
-configure step and no dependencies to fetch beyond a handful of programs.
+velvet builds with a normal toolchain into a kernel and nothing else,
+and its selftests run on that kernel in qemu. there is no configure step,
+and the one thing fetched is busybox's source, once, for the selftests'
+disk.
 
 requirements
 ------------
 
 - ``gcc``, the machine's compiler, for the kernel, the host suites and the
-  C tools, and for philemon's 64-bit half, and a program linked against
+  C tools, and a program linked against
   the machine's own libc, whose shared library and loader, found by
   ``ldd``, the disk carries as the machine has them. that libc has to be
   built for any x86_64, as the musl below does
-- ``nasm``, for the ``.asm`` sources under ``arch/x86_64/``, and for
-  philemon's first stage
-- ``git``, which fetches philemon the first time an image is built
+- ``nasm``, for the ``.asm`` sources under ``arch/x86_64/``
 - ``make``. GNU make, for the ``GNUmakefile``
 - ``python3``, for the checks and image builders in ``tools/``. no
   third-party packages
 - ``musl-gcc``, with musl's static libc, for the selftests and the
-  ``/init`` the image carries, and its shared one, which is musl's loader
+  ``/init`` their archive carries, and its shared one, which is musl's loader
   too, for the program the disk carries linked against it.
   ``MUSL_GCC=path`` names one built anywhere.
   the libc has to be built for any x86_64, as the programs are: the one
   in ubuntu's amd64v3 archive is built for a cpu with avx2, and a
   selftest linked with it stops at its first avx2 instruction
-- ``qemu-system-x86_64``, only for ``make run``, ``make boottest`` and
-  ``make kselftest``
+- the machine's linux headers, ``kernel-headers`` on fedora and
+  ``linux-libc-dev`` on debian and ubuntu, which come with its compiler
+  on both, for busybox: it is built against them and musl, since musl
+  has a libc's headers and no kernel's
+- ``bzip2``, which busybox's build packs its configuration with
+- ``qemu-system-x86_64``, only for ``make kselftest``
 
 on fedora:
 
 .. code-block:: sh
 
-   dnf install gcc nasm make python3 musl-gcc musl-libc-static qemu-system-x86
+   dnf install gcc nasm make python3 musl-gcc musl-libc-static bzip2 \
+       qemu-system-x86
 
 on debian or ubuntu:
 
 .. code-block:: sh
 
-   apt-get install gcc nasm make python3 musl-tools qemu-system-x86
+   apt-get install gcc nasm make python3 musl-tools bzip2 qemu-system-x86
 
 the targets
 -----------
 
 ``make``
-   the default target: ``velvet.img``, a bootable disk image
-   philemon wrote, with the kernel and a ramdisk that carries no programs.
-   the kernel elf lands in ``bin/velvet`` alongside it.
+   the default target: the kernel, ``bin/velvet``, an elf64 executable,
+   and nothing else. what starts it, and what it runs, is a system's to
+   put around it: a loader that speaks `the boot protocol
+   <subsystems/boot.rst>`_ hands it the machine, or a hypervisor that
+   starts it itself, qemu's ``-kernel`` among them.
 
 ``make kernel``
-   just the kernel elf, ``bin/velvet``.
-
-``make philemon``
-   the loader, fetched and built: ``bin/boot/philemon.bin`` and
-   ``bin/boot/philemon64.bin``. philemon is a project of his own, and
-   ``philemon-release.mk`` names the release of him the image is written
-   with. ``tools/philemon.py`` clones that release's tag into
-   ``obj/philemon/``, once, and his own makefile builds him from there.
-   ``PHILEMON_URL=../philemon`` clones the same release out of a local
-   copy, and ``PHILEMON_SRC=../philemon`` builds a checkout of him as it
-   is, which is how the two are worked on together.
+   the same, by name, which is how a tree that builds this one asks.
 
 ``make tools``
    the C build tools, into ``bin/tests/``: ``mkext4``, ``mkfat``,
@@ -70,34 +67,6 @@ the targets
    top of the ``GNUmakefile``, which is the one place it is written. see
    `releases <versioning.rst>`_.
 
-``make run``
-   boot ``velvet.img`` in qemu with a second drive carrying the data
-   filesystem. defaults are four cpus and 2 GiB:
-
-   .. code-block:: sh
-
-      make run                 # four cpus, 2G
-      make run CPUS=1          # one cpu, which must always still work
-      make run MEM=512M        # less memory, for the pressure paths
-      make run QEMU_EXTRA="-d int"
-
-   qemu's window opens *and* com1 is wired to your terminal, and both feed
-   the same input queue. the kernel cannot tell the difference. tcp port
-   5555 and udp port 5556 are forwarded to the host, so the machine can be
-   reached from outside; the forwarding is the *only* way in, so from another
-   terminal it is ``nc -u localhost 5556`` and not the guest's own address.
-
-   the image asks which selftests to run. ``all`` or some of their names
-   runs them and powers off, and ``none`` powers off at once. the kernel
-   has no shell of its own and the image has no programs, so there is
-   nothing more to do on it: booting the kernel with programs on it is what
-   a system built on it is for.
-
-``make disk``
-   throw ``disk.img`` away and build a fresh one. ``make run`` builds it once
-   and then leaves it alone, because what you write to it is meant to stay
-   written.
-
 ``make lint``
    the style guide, as much of it as a machine can check: the header, the
    comment shape, the function brace, tabs, markers.
@@ -105,17 +74,14 @@ the targets
    files you name. it is the first thing CI runs, because it needs nothing
    built.
 
-``make test``
-   the host test suites and every checker. no qemu, about a minute. this is
-   the same command CI runs first, and `testing`_ is the full account.
-
-``make boottest``
-   build the image, boot it headless, have it install itself onto a blank
-   drive and check its own root, let it power itself off, check the serial
-   log for every step of both and the disk it ran on for a checker's
-   verdict, and boot the drive it installed. needs qemu. the serial logs
-   are written to ``bin/*-boottest*.log``, which is what CI uploads when
-   the run fails.
+``make kselftest``
+   every check there is. first the host test suites and every checker,
+   which need no qemu and take about half a minute, ``TARGETS=host`` on
+   their own, and `testing`_ is the full account of them. then the
+   selftests, in ring 3, on the kernel qemu starts with their archive as
+   its initramfs and their disk as its one drive. `kernel selftests
+   <dev-tools/kselftest.rst>`_ is the full account of those, running one
+   by hand included. it is the command CI runs.
 
 ``make fuzz``
    the parsers that read from the wire and from disks, fed random and
@@ -180,7 +146,7 @@ the include path and the version
    inputs.
 
 the suites and the python checkers find their images under ``bin/tests/``,
-so ``make test`` is run here with ``BINDIR`` left alone.
+so ``make kselftest`` is run here with ``BINDIR`` left alone.
 
 the build tree
 --------------
@@ -188,8 +154,9 @@ the build tree
 everything generated comes back out with ``make clean``:
 
 ``bin/``
-   the kernel, the ramdisk, the test binaries and the C tools, and in
-   ``bin/boot/`` the loader.
+   the kernel; the archive the selftests run from, ``ramdisk.tar``, and
+   the disk they run on, ``disk.img``, with busybox installed in
+   ``busyboxroot/`` before it goes on; the test binaries and the C tools.
 
 ``obj/``
    one object tree per architecture. ``obj/x86_64/``, so switching
@@ -197,19 +164,17 @@ everything generated comes back out with ``make clean``:
    machine's kernel and report a relocation error rather than what you did.
    and ``obj/include/generated/version.h``, which the build writes from the
    top of the ``GNUmakefile`` and rewrites only when the version changes.
+   and ``obj/busybox/``: the release
+   ``tools/testing/selftests/busybox/release.mk`` names, fetched once and
+   checked by its sum, its source, unpacked afresh for each build, and
+   the build's log. ``BUSYBOX_URL`` fetches it from a mirror, and a
+   tarball with the right sum put there by hand is used as it is.
 
-``velvet.img``
-   the bootable image: philemon and its second-stage loader, the kernel and
-   the ramdisk tar.
-
-``disk.img``
-   the data disk ``make run`` attaches.
-
-``base/diskroot/`` is input, not output: the files that go onto the data
-disk in ``make run`` come from it, and the programs linked against musl's
+``base/diskroot/`` is input, not output: the files that go onto the
+selftests' disk come from it, and the programs linked against musl's
 shared libc and the machine's own go beside them, in ``bin/``, with
 their loaders and libraries where each libc keeps them.
-the tar the loader hands the kernel has no input directory of its own; it
+the archive qemu hands the kernel has no input directory of its own; it
 is ``bin/init``, ``bin/selftests/`` and ``bin/bin/fsckext4``, packed.
 
 notes
@@ -217,8 +182,8 @@ notes
 
 - the kernel builds ``-Wall -Wextra`` and takes both seriously. a warning
   nobody can justify is a bug that has not happened yet.
-- there is no ``make iso`` target any more. the image is written by
-  philemon's ``tools/mkboot.py`` and boots directly; the old iso went away
-  in 0.1.12, when philemon replaced the bootloader before it.
+- there is no boot image to make: the iso went in 0.1.12, and the disk
+  philemon wrote for the kernel in 0.4.11. the kernel is what this tree
+  makes, and an image to start it from is a system's.
 
 .. _testing: testing.rst

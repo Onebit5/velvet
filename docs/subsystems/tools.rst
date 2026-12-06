@@ -29,7 +29,8 @@ what is here checks the kernel and the formats the kernel reads.
    on-disk layout, sharing no line with the driver or the formatter.
 
 ``readfat.py``
-   the same, for fat32.
+   the same, for fat32: among the rest, every cluster the table calls in
+   use is reached by a name, and the volume says it was put away.
 
 ``fsckcheck.py``
    break a filesystem on purpose, one deliberate break per check, and demand
@@ -150,22 +151,3 @@ drive it is working on.
 ``fuzz_parsers.c`` is the one that is not a tool for building anything: it
 feeds random and mutated input to the parsers that read from the wire or
 from a disk. see `testing <../testing.rst>`_.
-
-the boot test
--------------
-
-``boottest.sh``
-   build the image, boot it headless in qemu with a blank drive beside its
-   disk, answer two root's selftests over the serial port, one copying the
-   medium onto the blank drive and one checking the filesystem at /, and
-   let the machine power itself off, then read the log for every step of
-   both, hand the disk it ran on to ``fsckext4`` and ``readext4.py``, and
-   hold the checker's report from the machine against its report from the
-   host. then boot the drive it installed with nothing else to start from,
-   answer ``none``, and check that too. the medium carries no programs but
-   the checker, so what it checks is what the kernel can show by itself;
-   ring 3 is checked by the selftests, and a system's programs by that
-   system. it is a shell script rather than python because it is mostly
-   qemu's own flags. the serial logs are left in ``bin/*-boottest*.log``,
-   and CI uploads them with the boot image when a run fails. see `testing
-   <../testing.rst>`_.

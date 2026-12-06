@@ -54,6 +54,7 @@ struct fat32 {
 
     char     label[12];
     bool     mounted;
+    bool     b_unswept;         /* left in use and not swept: stays so */
 
     uint8_t  scratch[FAT32_SECTOR];
 };
@@ -114,14 +115,49 @@ bool fat32_rmdir(struct fat32 *fs, const char *path);
 bool fat32_unlink(struct fat32 *fs, const char *path);
 
 /*
- * rename, or move. within one directory it rewrites eleven bytes; across
- * directories it writes a new entry pointing at the same clusters and
- * strikes out the old one, no data is copied either way, because the
- * file never moves. only the name does
+ * a file still open when its name goes keeps its clusters: the name is
+ * struck out and the chain left as it is, read and written through
+ * whatever holds it with no record to go back to, and given back by
+ * fat32_free_chain() from its first cluster once nothing holds it. fat
+ * keeps no list of such files, so a machine that stops with one held
+ * leaves its chain as clusters nothing names, which fat32_start() gives
+ * back on the next mount
+ */
+bool fat32_unlink_keep(struct fat32 *fs, const char *path);
+bool fat32_free_chain(struct fat32 *fs, uint32_t u_cluster);
+
+/*
+ * rename, or move: a new entry pointing at the same clusters, and then
+ * the old one struck out. no data is copied, because the file never
+ * moves. only the name does. onto a name that is taken, the record that
+ * has it is rewritten to be the moved file's, and the chain of the file
+ * that had it freed, or with fat32_rename_keep(), for a file something
+ * holds, kept for fat32_free_chain()
  */
 bool fat32_rename(struct fat32 *fs, const char *from, const char *to);
+bool fat32_rename_keep(struct fat32 *fs, const char *from, const char *to);
 
 bool fat32_usage(struct fat32 *fs, uint32_t *used, uint32_t *total);
+
+/*
+ * a volume says while it is mounted that it is in use, in the bits of it
+ * fat keeps for that, and says it was put away once it is: fat32_start()
+ * once the volume is mounted, and fat32_stop() once everything written
+ * to it is on it. a mount that finds it was left in use, by a machine
+ * that stopped with it mounted, first gives back every cluster in use no
+ * name reaches, which is all fat can know of what that machine was doing:
+ * a file unlinked while it was open, a chain a write grew before its
+ * record said so, a directory made but not yet named. every change names
+ * nothing it has not finished and frees nothing still named, so no name
+ * is left on a cluster the table calls free, which no sweep could put
+ * right. the walk takes two bits a cluster, fat32_map_bytes() of them at
+ * p_map, and none is freed on any doubt. how many were freed, or -1 for
+ * a volume that could not be swept, which then stays marked in use when
+ * it is put away, for the next mount to try
+ */
+size_t fat32_map_bytes(const struct fat32 *fs);
+int64_t fat32_start(struct fat32 *fs, uint8_t *p_map, size_t sz_map);
+bool fat32_stop(struct fat32 *fs);
 
 uint32_t fat32_cluster_bytes(const struct fat32 *fs);
 

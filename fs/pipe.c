@@ -93,63 +93,59 @@ struct pipe *pipe_create(void)
     }
     pipe_reset(p);
     p->u_ino = __atomic_add_fetch(&s_u_made, 1, __ATOMIC_RELAXED);
-    live++;
+    __atomic_add_fetch(&live, 1, __ATOMIC_RELAXED);
     return p;
 }
 
-/* both ends gone means nobody can ever refer to it again, so it goes. */
-static void maybe_free(struct pipe *p)
+/*
+ * an end let go of: its count lowered, whoever waits at the other end
+ * told, and the pipe freed when that was the last end of both kinds,
+ * since nobody can ever refer to it again. which closer that is, is
+ * decided with the count it lowered, under the one lock: decided after
+ * it, under the lock taken again, the last reader and the last writer
+ * closing at once on two cpus each found both counts at zero, and each
+ * freed the pipe, the second freeing memory that was another pipe's or
+ * file's by then, which the first one's last writes had gone into.
+ *
+ * FIXME: readers and writers count handles, not calls in flight, so
+ * the last handle closing frees this while a thread already inside
+ * pipe_read or pipe_write still holds the pointer. that thread is
+ * sitting in waitq_sleep having dropped the lock, so it wakes and takes
+ * a lock on freed memory. two threads of one process, one reading and
+ * one closing that same descriptor, is the whole of it. a reference
+ * taken for the duration of the call and dropped when it returns is
+ * what closes this, and the count here is not it.
+ */
+static void close_end(struct pipe *p, int *p_count, struct waitq *p_other)
 {
     uint64_t flags = spin_lock_irq(&p->lock);
-    bool dead = (p->readers == 0 && p->writers == 0);
+    if (*p_count > 0) {
+        (*p_count)--;
+    }
+    waitq_wake_all(p_other);
+    bool b_dead = p->readers == 0 && p->writers == 0;
     spin_unlock_irq(&p->lock, flags);
 
-    /*
-     * FIXME: readers and writers count handles, not calls in flight, so
-     * the last handle closing frees this while a thread already inside
-     * pipe_read or pipe_write still holds the pointer. that thread is
-     * sitting in waitq_sleep having dropped the lock, so it wakes and
-     * takes a lock on freed memory. two threads of one process, one
-     * reading and one closing that same descriptor, is the whole of it.
-     * a reference taken for the duration of the call and dropped when it
-     * returns is what closes this, and the count here is not it.
-     */
-    if (dead) {
-        live--;
+    if (b_dead) {
+        __atomic_sub_fetch(&live, 1, __ATOMIC_RELAXED);
         kfree(p);
     }
 }
 
+/* a writer parked waiting for room has to find out it is never coming */
 void pipe_close_read(struct pipe *p)
 {
-    if (p == NULL) {
-        return;
+    if (p != NULL) {
+        close_end(p, &p->readers, &p->writable);
     }
-    uint64_t flags = spin_lock_irq(&p->lock);
-    if (p->readers > 0) {
-        p->readers--;
-    }
-    /* a writer parked waiting for room has to find out that the room is never coming. */
-    waitq_wake_all(&p->writable);
-    spin_unlock_irq(&p->lock, flags);
-
-    maybe_free(p);
 }
 
+/* and a reader waiting for bytes, that this is the end of the file */
 void pipe_close_write(struct pipe *p)
 {
-    if (p == NULL) {
-        return;
+    if (p != NULL) {
+        close_end(p, &p->writers, &p->readable);
     }
-    uint64_t flags = spin_lock_irq(&p->lock);
-    if (p->writers > 0) {
-        p->writers--;
-    }
-    /* this is end of file arriving. */
-    waitq_wake_all(&p->readable);
-    spin_unlock_irq(&p->lock, flags);
-
-    maybe_free(p);
 }
 
 size_t pipe_count(void)
@@ -431,7 +427,7 @@ static void fifo_let_go(struct pipe *p, uint32_t u_mode)
     }
     spin_unlock_irq(&s_fifo_lock, u_flags);
     if (b_gone) {
-        live--;
+        __atomic_sub_fetch(&live, 1, __ATOMIC_RELAXED);
         kfree(p);
     }
 }

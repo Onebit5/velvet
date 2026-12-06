@@ -16,6 +16,9 @@
 
 #define PATH_MAX 256
 
+/* one name in a path: as long as one ext4 or fat keeps */
+#define PATH_NAME_MAX 255
+
 bool path_resolve(const char *cwd, const char *path, char *out, size_t size);
 
 bool path_split(const char *path, char *dir, size_t dir_size,
