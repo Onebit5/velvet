@@ -80,9 +80,15 @@ on are here: `epoll`, its create, its ctl and its three waits; `eventfd`,
 a counter a descriptor can wait on; `timerfd`, a timer one can; and
 `signalfd`, signals read as data. and a program has as many descriptors
 as its limit allows, rather than the 64 a fixed table holds, since a
-server with many clients has a descriptor for each. *ends when a web
-server copied off a linux machine serves pages here to many clients at
-once, and no wait outlasts what woke it.*
+server with many clients has a descriptor for each. the network takes
+as many clients as the server does: `listen` keeps no queue, whatever
+backlog it is given, so a client that connects while the one before it
+waits to be accepted is refused. a listening socket keeps as many
+waiting as its backlog says, and the tables of sockets and of tcp
+connections grow as they fill, rather than holding eight and four for
+the whole machine. *ends when a web server copied off a linux machine
+serves pages here to many clients at once, and no wait outlasts what
+woke it.*
 
 **0.4.13 programs talking on one machine.** sockets are `AF_INET` only,
 and programs on one machine talk to each other through `AF_UNIX`:

@@ -6,9 +6,12 @@ tools/testing/selftests/busybox/release.mk names one release by its
 version and the sha256 of its tarball. the tarball is fetched into the
 directory this is given, which the makefile keeps as obj/busybox/,
 unless it is there already with that sum, and one without the sum is
-refused rather than built. then the release is built the way busybox
-is built for any linux machine, from its own defconfig and with its
-source untouched, but for what this machine needs of it:
+refused rather than built. a fetch that fails, or brings anything but
+that sum, is tried again a little later, a few times, since a server
+that does not answer for a minute is no reason for a build to fail.
+then the release is built the way busybox is built for any linux
+machine, from its own defconfig and with its source untouched, but for
+what this machine needs of it:
 
   CONFIG_STATIC         one file, which runs with nothing beside it
   CONFIG_EXTRA_CFLAGS   built for the cpu every program for the machine
@@ -35,6 +38,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 import urllib.request
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -43,6 +47,11 @@ PIN = os.path.join(ROOT, "tools", "testing", "selftests", "busybox",
 
 # the kernel's headers busybox includes, beside linux/ where they are
 HEADERS = ("linux", "asm-generic", "mtd", "scsi", "sound", "video", "misc")
+
+# how many times the tarball is asked for, and the wait before the
+# second, which grows by as much again before each one after it
+TRIES = 4
+WAIT = 15
 
 
 def say(msg):
@@ -77,20 +86,28 @@ def fetch(objdir, url, version, want):
     path = os.path.join(objdir, name)
     if os.path.exists(path) and sha256(path) == want:
         return path
-    say("fetching %s/%s" % (url, name))
+    src = "%s/%s" % (url, name)
     part = path + ".part"
-    try:
-        with urllib.request.urlopen("%s/%s" % (url, name), timeout=120) as r, \
-                open(part, "wb") as f:
-            shutil.copyfileobj(r, f)
-    except OSError as e:
-        die("could not fetch %s/%s: %s" % (url, name, e))
-    got = sha256(part)
-    if got != want:
+    for n in range(1, TRIES + 1):
+        say("fetching " + src)
+        try:
+            with urllib.request.urlopen(src, timeout=120) as r, \
+                    open(part, "wb") as f:
+                shutil.copyfileobj(r, f)
+            got = sha256(part)
+            if got == want:
+                os.replace(part, path)
+                return path
+            why = "%s has sha256 %s, and release.mk says %s" % (name, got,
+                                                               want)
+        except OSError as e:
+            why = "could not fetch %s: %s" % (src, e)
+        if n < TRIES:
+            say("%s; again in %d s" % (why, WAIT * n))
+            time.sleep(WAIT * n)
+    if os.path.exists(part):
         os.remove(part)
-        die("%s has sha256 %s, and release.mk says %s" % (name, got, want))
-    os.replace(part, path)
-    return path
+    die("%s, %d times" % (why, TRIES))
 
 
 def kernel_headers(hostcc, dest):

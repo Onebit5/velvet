@@ -12,15 +12,22 @@ how a release happens
 
 #. the work for a roadmap entry is merged, in pull requests with their
    tests, and CI is green on ``master``.
-#. ``VERSION``, ``PATCHLEVEL`` and ``SUBLEVEL`` at the top of the
-   ``GNUmakefile`` are bumped to the new number, and the roadmap loses the
-   entry.
-#. the release is published on github, tagged ``vX.Y.Z``. its title is the
-   number and the roadmap entry's name, and its notes are a few lines
-   saying what the version is about and every pull request it was made of.
-   what changed and why is in those, and in their commits.
+#. a last pull request, the release's, bumps ``VERSION``, ``PATCHLEVEL``
+   and ``SUBLEVEL`` at the top of the ``GNUmakefile`` to the new number
+   and takes the entry off the roadmap.
+#. when it is merged and CI is green on ``master``, the tag ``vX.Y.Z``
+   goes on its merge commit, which is ``master``'s tip, and not on the
+   release commit under it. the merge commit is what ``master`` was when
+   the release was cut and what CI ran on there, and ``git describe`` on
+   it says ``vX.Y.Z`` and nothing after it.
+#. the release is published on github from that tag, and it is named
+   exactly as the tag is, ``vX.Y.Z``. its notes are a few lines saying
+   what the version is about and every pull request it was made of. what
+   changed and why is in those, and in their commits.
 
-the tag and the release are the version. no commit in the history names it.
+the tag and the release are the version. no commit in the history names
+it but the two the release's pull request brings, the release commit and
+its merge.
 
 a system built on this kernel names the release it builds on by its
 version alone, and clones whatever the tag is. so **a tag here is never
