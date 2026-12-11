@@ -83,18 +83,33 @@ a thread that needs to wait for something other than the clock parks on a
 ``struct waitq``. the keyboard has one, which is how a program sits at a
 prompt costing zero cpu until you press a key.
 
-the subtle part is the handoff: ``waitq_block()`` **must be entered with
-interrupts off and returns with them still off**, so that "look in the
-buffer, find it empty, go to sleep" is one atomic move. get that wrong and a
-key arriving in the gap between the check and the sleep is lost forever, and
-the reader waits for something that already happened.
+a queue is a list of **entries**, not of threads, and a thread waits on as
+many queues as it has entries on: a wait for a pipe, a terminal and a
+socket at once is one thread on three queues, woken by whichever moves
+first. an entry is the waiter's own memory, on its stack, or in the
+thread itself for the one queue most waits are on (``own_entry``), and a
+thread chains its entries, so the end of its wait, or its death, takes it
+off every queue it is on.
 
-``waitq_enqueue()`` / ``waitq_sleep()`` are the same thing in two halves,
-for a caller holding a lock of its own: go on the queue, then drop the lock,
-then sleep. a **lock must never be held across the sleep**. turning
-interrupts off is a property of a thread and rides through a context switch
-harmlessly, but a lock is a property of the machine, and a sleeping thread
-holding one is a machine where nobody else can ever have it.
+a wait is ``wait_add()`` on each queue, ``wait_timeout()`` for a time
+limit, ``wait_sleep()`` and ``wait_end()``, in that order, and
+``waitq_enqueue()``, ``waitq_sleep()`` and ``waitq_block()`` are the one
+queue case of it. a caller holding a lock of its own goes on its queues,
+lets go of the lock, and then sleeps. a **lock must never be held across
+the sleep**. turning interrupts off is a property of a thread and rides
+through a context switch harmlessly, but a lock is a property of the
+machine, and a sleeping thread holding one is a machine where nobody else
+can ever have it.
+
+the subtle part is the gap that leaves: what the caller looked for under
+its lock and did not find can come between letting go and the sleep. so a
+wake is kept. from the first queue or time limit of a wait to its end,
+``b_waiting``, waking the thread sets ``b_woken`` whether it is asleep or
+not, and a sleep that finds it set does not happen. a key put on the
+queue in the gap ends the sleep before it begins rather than being lost,
+and the reader does not wait for something that already happened. a
+thread in no wait keeps nothing, so a wake that came before its wait
+began, its start from parked among them, never cuts that wait short.
 
 locks
 -----
@@ -784,14 +799,30 @@ ready, goes to sleep, or stops existing.
 ``void sched_add(struct thread *t);``
     drop a freshly built thread into the run queue.
 
-``struct waitq { struct thread *head;``
-    a place for threads to wait for something that isnt a clock.
+``struct waitq { struct wait_entry *p_head; };``
+    a place for threads to wait for something that isnt a clock: the
+    entries they wait on it by.
+
+``void wait_add(struct waitq *q, struct wait_entry *p_entry);``
+    the caller on one more queue, by an entry that stays its own until its
+    wait ends.
+
+``void wait_timeout(uint64_t u_ms);``
+    and woken u_ms from now if nothing it waits on is first.
+
+``void wait_sleep(void);``
+    asleep until something it waits on is woken, unless something was
+    since the wait began, which was kept for this.
+
+``void wait_end(void);``
+    off every queue it was on, and the kept wake forgotten.
 
 ``void waitq_block(struct waitq *q);``
     park the running thread until somebody wakes this queue.
 
 ``void waitq_enqueue(struct waitq *q);``
-    the same thing in two halves, for a caller holding a lock of its own.
+    the same thing in two halves, for a caller holding a lock of its own,
+    by the thread's own entry.
 
 ``bool sched_join(unsigned cpu, const char *idle_name);``
     a core other than the first, joining the scheduler.
@@ -818,7 +849,8 @@ ready, goes to sleep, or stops existing.
     the name of whatever a given core is running this instant, for `cpus`
 
 ``void waitq_wake_all(struct waitq *q);``
-    wake everyone parked on the queue. safe to call from an irq
+    wake everyone parked on the queue, and empty it. safe to call from an
+    irq
 
 ``void sched_dump(void);``
     walk the run queue (for the `ps` command in m6)
@@ -870,13 +902,12 @@ ready, goes to sleep, or stops existing.
     mark a thread dead so the reaper collects it.
 
 ``void sched_wake_thread(int id);``
-    make a thread runnable wherever it is: asleep, or parked on a queue.
+    wake a thread's wait, whatever it waits on: runnable if it is asleep,
+    and its sleep kept from happening if its wait has begun and it is not
+    asleep yet. one parked is only made runnable.
 
 ``void sched_set_stopped(int id, bool stopped);``
     stop a thread, or let it go again.
-
-``void waitq_remove(struct waitq *q, struct thread *t);``
-    take one thread off a queue without waking it.
 
 
 the spinlock interface
@@ -938,8 +969,10 @@ scheduler is built on rather than an implementation detail of it.
 ``bool from_heap;``
     the boot thread is a static, everything else came from kmalloc.
 
-``struct waitq  *waiting_on;``
-    the queue this thread is parked on, and the next one along it.
+``struct wait_entry *p_waits;``
+    the entries it is on queues by, chained, ``own_entry`` the one
+    ``waitq_enqueue`` uses, ``b_waiting``, whether it is in a wait, and
+    ``b_woken``, whether anything has woken that wait.
 
 ``int pid;``
     which program this thread is running, or 0 for a kernel thread.

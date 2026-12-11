@@ -141,10 +141,12 @@ static struct thread *create(const char *name, void (*entry)(void *),
         t->console = (maker != NULL) ? maker->console : 0;
     }
     t->next        = NULL;
-    t->wait_next   = NULL;
+    t->p_waits     = NULL;
+    t->own_entry   = (struct wait_entry){ 0 };
+    t->b_waiting   = false;
+    t->b_woken     = false;
     t->from_heap   = true;
     t->space       = NULL;
-    t->waiting_on  = NULL;
     t->pid         = 0;
 
     thread_set_name(t, name);

@@ -17,7 +17,25 @@
 #include <asm/thread.h>
 
 struct addrspace;
-struct waitq;
+struct thread;
+
+/*
+ * a thread waiting on one queue. a thread waits on as many queues as it
+ * has entries on, and the first of them to be woken wakes it. an entry
+ * is the waiter's, in the thread or on its stack, and stays on its
+ * queue until it is woken off it or the wait ends
+ */
+struct wait_entry {
+    struct thread *p_thread;
+    struct wait_entry *p_next;          /* along the queue */
+    struct wait_entry **pp_prev;        /* what points at it, NULL off one */
+    struct wait_entry *p_also;          /* the waiter's next entry */
+};
+
+/* a place for threads to wait for something that is not a clock */
+struct waitq {
+    struct wait_entry *p_head;
+};
 
 #define THREAD_NAME_MAX  16
 #define THREAD_STACK_PAGES 4        /* 16k of kernel stack each, plenty */
@@ -66,7 +84,7 @@ struct thread {
 
     bool     stopped;
 
-    uint64_t wake_at;           /* tick to wake on, when SLEEPING */
+    uint64_t wake_at;           /* tick its wait ends on, 0 for none */
 
     struct cpu_usage cpu;       /* what it has had of the cpus */
     int      i_last_cpu;        /* the core it ran on last, or is on */
@@ -94,8 +112,18 @@ struct thread {
 
     struct thread *next;        /* circular run queue */
 
-    struct waitq  *waiting_on;
-    struct thread *wait_next;
+    /*
+     * the queues it waits on, by an entry on each chained through
+     * p_also; whether it is in a wait, from the first queue or time
+     * limit of one to its end; and whether anything has woken that wait.
+     * a wake that comes before the sleep it was for is kept, and that
+     * sleep does not happen: so a caller may go on its queues, let go of
+     * its own lock and sleep, and lose nothing in between
+     */
+    struct wait_entry *p_waits;
+    struct wait_entry own_entry;    /* the one waitq_enqueue puts it on by */
+    bool b_waiting;
+    bool b_woken;
 
     int pid;
     int i_tid;                  /* which of the process's threads it is */

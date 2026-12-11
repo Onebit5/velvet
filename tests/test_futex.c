@@ -98,7 +98,7 @@ static int s_i_self_wakes;
 static int s_i_wakes;
 void waitq_enqueue_for(struct waitq *q, uint64_t u_ms)
 {
-    q->head = &s_me;
+    q->p_head = &s_me.own_entry;
     s_u_slept_for = u_ms;
 }
 void sched_wake_thread(int i_id)
@@ -107,10 +107,10 @@ void sched_wake_thread(int i_id)
 }
 void waitq_wake_all(struct waitq *q)
 {
-    if (q->head != NULL) {
+    if (q->p_head != NULL) {
         s_i_wakes++;
     }
-    q->head = NULL;
+    q->p_head = NULL;
 }
 
 /* what happens while the waiter sleeps, once, and whether it runs out */
