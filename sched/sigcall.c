@@ -432,12 +432,11 @@ int64_t sys_getitimer(int i_which, uint64_t u_value)
     if (i_which != ITIMER_REAL) {
         return -EINVAL;
     }
-    const struct process *p = process_find(current_pid());
-    uint64_t u_now = pit_uptime_ms();
-    uint64_t u_left = (p != NULL && p->alarm_at > u_now)
-                      ? p->alarm_at - u_now : 0;
+    uint64_t u_left = 0;
+    uint64_t u_every = 0;
+    process_get_timer(current_pid(), pit_uptime_ms(), &u_left, &u_every);
     struct itimerval now = {
-        .it_interval = tv_of((p != NULL) ? p->u_alarm_every : 0),
+        .it_interval = tv_of(u_every),
         .it_value = tv_of(u_left),
     };
     return (copy_to_user(u_value, &now, sizeof now) == 0) ? 0 : -EFAULT;

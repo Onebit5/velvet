@@ -132,7 +132,8 @@ a timer.
 
 a timer goes off once. one that repeats is set again by its owner, for
 the first of its times after now counted from when it was last due, as
-what it raised is taken.
+what it raised is taken: a program's alarm whose signal nobody takes is
+not going off again and again meanwhile.
 
 locks
 -----
@@ -171,6 +172,7 @@ locks of *lower* rank. it is checked, not hoped for.
     LOCK_RANK_SHARED    pages spaces share, and a file's bytes under them
     LOCK_RANK_DEVICE    input, pci, the disk
     LOCK_RANK_CLOCK     the cmos clock, a leaf: anything may ask it
+    LOCK_RANK_ALARM     what each process's alarm is set to
     LOCK_RANK_TIMER     the timers, whose expiries wake and signal under it
     LOCK_RANK_SCHED     the run queue
     LOCK_RANK_PROCESS   the process table, which sched reaches into
@@ -548,8 +550,13 @@ the table means.
 ``uint64_t sig_trampoline;``
     where a handler returns to, in the program's own text.
 
-``uint64_t alarm_at;``
-    when SIGALRM is due, in milliseconds since boot.
+``struct ktimer alarm;``
+    ITIMER_REAL, which raises SIGALRM from the tick when it is due,
+    whatever the process is doing, with ``u_alarm_due`` and
+    ``u_alarm_every``, when it was last set to be due and how often it
+    repeats. one that repeats is set again as its SIGALRM is taken, on
+    its beat, and the alarm is stopped as the process ends, before its
+    slot can be anybody else's.
 
 ``int      killed_by;``
     how it ended, when it ended by signal rather than by exiting.
@@ -645,14 +652,13 @@ the table means.
 ``enum signal_action process_take_signal(int pid, int *sig_out, uint64_t *handler_out);``
     what to do about the signal now due, if any.
 
-``/* set or clear the alarm. */ uint64_t process_set_alarm(int pid, uint64_t seconds, uint64_t now_ms);``
-    the process died because of a signal rather than by exiting
+``void process_set_timer(i_pid, u_value_ms, u_every_ms, u_now_ms, ...);``
+    ITIMER_REAL set, or stopped for a u_value_ms of 0, and what it was
+    set to before: what ``alarm`` and ``setitimer`` do.
 
-``uint64_t process_set_alarm(int pid, uint64_t seconds, uint64_t now_ms);``
-    set or clear the alarm.
-
-``void process_check_alarms(uint64_t now_ms);``
-    raise SIGALRM on anything whose deadline has passed.
+``void process_get_timer(i_pid, u_now_ms, p_left, p_every);``
+    what it has left, never 0 for one that is on, and how often it
+    repeats: ``getitimer``.
 
 ``bool process_interrupt_pending(int i_tid);``
     whether a thread has a signal to look at, which is what ends a call
@@ -1025,8 +1031,8 @@ the timer interface
 ---------------------
 
 something to be done at a time. the list is the kernel's one place for
-deadlines: a wait's time limit and a sleep are each a timer on it, and
-the tick on the core that keeps the time runs it.
+deadlines: a wait's time limit, a sleep and a program's alarm are each a
+timer on it, and the tick on the core that keeps the time runs it.
 
 ``struct ktimer { uint64_t u_due; ...``
     a time in ms since boot, and what is done then, ``expire(p_arg)``,
@@ -1046,6 +1052,10 @@ the tick on the core that keeps the time runs it.
 
 ``void timer_run(uint64_t u_now);``
     everything due by u_now gone off, soonest first.
+
+``uint64_t timer_forward(uint64_t *p_due, uint64_t u_every, uint64_t u_now);``
+    a time on a beat moved on to the first of its times after u_now, and
+    how many beats that was: where something that repeats is due next.
 
 
 the usermode interface

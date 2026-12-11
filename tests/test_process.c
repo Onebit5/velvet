@@ -84,6 +84,16 @@ void sched_wake_thread(int id)
     (void)id; wakes++;
 }
 
+/*
+ * the clock a repeating alarm is set again by, as its signal is taken:
+ * the suite's to move, as it moves the timers' with timer_run
+ */
+static uint64_t s_u_now;
+uint64_t pit_uptime_ms(void)
+{
+    return s_u_now;
+}
+
 /* which thread was last stopped or let go, and which way */
 static int s_i_stopped_id;
 static bool s_b_stopped;
@@ -692,7 +702,7 @@ int main(void)
         CHECK(u_left == 0 && u_every == 0,
               "setting a timer reports nothing left on the last one");
 
-        process_check_alarms(3000);
+        timer_run(3000);
         CHECK(!process_interrupt_pending(who), "and it does not fire early");
 
         process_set_timer(who, 10000, 0, 3000, &u_left, NULL);
@@ -701,34 +711,78 @@ int main(void)
               "what a program restoring an alarm it displaced needs to "
               "know");
 
-        process_check_alarms(12000);
+        timer_run(12000);
         CHECK(!process_interrupt_pending(who),
               "the replaced deadline is the one that counts");
 
-        process_check_alarms(13000);
+        timer_run(13000);
         CHECK(process_interrupt_pending(who),
               "and the new one fires when it is due");
 
         (void)process_take_interrupt(who);
         process_signal_state(who)->shared.u_pending = 0;
-        process_check_alarms(20000);
+        timer_run(20000);
         CHECK(!process_interrupt_pending(who),
               "one set once fires once and then is gone");
 
-        process_set_timer(who, 1000, 500, 20000, NULL, NULL);
-        process_check_alarms(21000);
-        (void)process_take_interrupt(who);
-        process_signal_state(who)->shared.u_pending = 0;
-        process_check_alarms(21500);
-        CHECK(process_interrupt_pending(who),
-              "one with an interval goes on firing, as often as it says");
-        (void)process_take_interrupt(who);
-        process_signal_state(who)->shared.u_pending = 0;
+        process_set_timer(who, 100, 0, 20000, NULL, NULL);
+        process_get_timer(who, 20100, &u_left, &u_every);
+        CHECK(u_left > 0, "one due and not gone off yet has a moment left, "
+                          "and does not read as off");
+        process_set_timer(who, 0, 0, 20100, NULL, NULL);
 
-        process_set_timer(who, 0, 0, 21600, &u_left, &u_every);
+        /*
+         * one that repeats goes off again once its signal is taken, on
+         * its beat from when it was due: until then it is one signal
+         * pending, not a timer going off over and over
+         */
+        struct signal_origin origin;
+        process_set_timer(who, 1000, 500, 20000, NULL, NULL);
+        timer_run(21000);
+        CHECK(process_interrupt_pending(who),
+              "one with an interval goes off when it is due");
+        timer_run(23000);
+        process_get_timer(who, 23000, &u_left, &u_every);
+        CHECK(!timer_read(&process_find(who)->alarm).b_on && u_left == 0
+              && u_every == 500,
+              "and is not set again while its signal is not taken");
+        s_u_now = 23260;
+        CHECK(process_take_from(who, SIGNAL_BIT(SIGALRM), &origin) == SIGALRM
+              && timer_read(&process_find(who)->alarm).u_due == 23500,
+              "taken, it is set again for its next time on its beat");
+        timer_run(23499);
+        CHECK(!process_interrupt_pending(who), "and not before that");
+        timer_run(23500);
+        CHECK(process_interrupt_pending(who), "and goes off then");
+        s_u_now = 23510;
+        process_take_from(who, SIGNAL_BIT(SIGALRM), &origin);
+
+        process_set_timer(who, 0, 0, 23600, &u_left, &u_every);
         CHECK(u_left == 400 && u_every == 500, "zero cancels, saying what was");
-        process_check_alarms(30000);
+        timer_run(30000);
         CHECK(!process_interrupt_pending(who), "and nothing fires after");
+
+        /*
+         * an ended process's slot is the next process's, so its alarm
+         * has to be gone before anybody can collect it
+         */
+        process_set_timer(who, 1000, 1000, 30000, NULL, NULL);
+        process_exited(who, 0, 30500);
+        bool b_gone = !timer_read(&process_find(who)->alarm).b_on;
+        CHECK(b_gone, "a process that ends takes its alarm with it");
+
+        /*
+         * and no further if it did not: a slot made anew under a timer
+         * still on leaves the list going round in circles
+         */
+        if (b_gone) {
+            process_collect(who, NULL);
+            int i_next = process_create("next", 0, 0, false, 31000);
+            timer_run(40000);
+            CHECK(!process_interrupt_pending(i_next),
+                  "and the process its slot goes to next is not woken by "
+                  "it");
+        }
     }
 
     /*

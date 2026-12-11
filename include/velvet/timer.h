@@ -56,4 +56,11 @@ struct timer_setting timer_read(const struct ktimer *p_timer);
 /* every timer due by u_now gone off, soonest first: the tick's */
 void timer_run(uint64_t u_now);
 
+/*
+ * *p_due moved on by whole u_every to the first of its times after
+ * u_now, and how many it moved, 0 for one already after it: the next
+ * time of something that repeats on a beat, and how many beats went by
+ */
+uint64_t timer_forward(uint64_t *p_due, uint64_t u_every, uint64_t u_now);
+
 #endif

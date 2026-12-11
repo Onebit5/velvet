@@ -124,6 +124,19 @@ int main(void)
           "one stopped and set again goes where its new time puts it");
     forget();
 
+    /*
+     * something that repeats on a beat, moved on to its next time after
+     * now, and how many beats that was
+     */
+    uint64_t u_due = 1000;
+    CHECK(timer_forward(&u_due, 50, 999) == 0 && u_due == 1000,
+          "a time still to come is not moved");
+    CHECK(timer_forward(&u_due, 50, 1000) == 1 && u_due == 1050,
+          "one due now moves on a beat, to after now");
+    CHECK(timer_forward(&u_due, 50, 1220) == 4 && u_due == 1250,
+          "and one looked at late moves on every beat it missed, on its "
+          "beat");
+
     /* many, set in no order, go off in order, every one of them */
     struct ktimer arr_many[200];
     uint64_t u_seed = 12345;

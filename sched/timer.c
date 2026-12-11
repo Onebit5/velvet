@@ -100,3 +100,13 @@ void timer_run(uint64_t u_now)
     }
     spin_unlock_irq(&s_timer_lock, u_flags);
 }
+
+uint64_t timer_forward(uint64_t *p_due, uint64_t u_every, uint64_t u_now)
+{
+    if (*p_due > u_now) {
+        return 0;
+    }
+    uint64_t u_beats = (u_now - *p_due) / u_every + 1;
+    *p_due += u_beats * u_every;
+    return u_beats;
+}

@@ -66,6 +66,11 @@ enum lock_rank {
 
     LOCK_RANK_CLOCK,
     /*
+     * what a process's alarm is set to, held while it is set or stopped
+     * and while the process table is looked in for it
+     */
+    LOCK_RANK_ALARM,
+    /*
      * the timers, whose expiries run under it and wake threads and raise
      * signals: above anything a timer is set under, below what it wakes
      */

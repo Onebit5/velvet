@@ -506,7 +506,7 @@ $(T)/ksyms:    tests/test_ksyms.c    lib/ksyms.c
 $(T)/rtc:      tests/test_rtc.c      drivers/rtc.c lib/epoch.c \
                sched/spinlock.c
 $(T)/process:  tests/test_process.c  sched/spinlock.c \
-               fs/path.c sched/process.c sched/signal.c \
+               fs/path.c sched/process.c sched/signal.c sched/timer.c \
                lib/string.c
 $(T)/pci:      tests/test_pci.c      drivers/pci.c \
                lib/string.c
@@ -517,7 +517,7 @@ $(T)/pvh:      tests/test_pvh.c      arch/x86_64/pvh.c arch/x86_64/acpi.c \
 $(T)/tty:      tests/test_tty.c      sched/spinlock.c \
                drivers/tty.c drivers/termios.c drivers/pty.c fs/pipe.c \
                arch/x86_64/uaccess.c sched/process.c sched/signal.c \
-               lib/string.c
+               sched/timer.c lib/string.c
 $(T)/elf:      tests/test_elf.c      fs/elf.c \
                lib/string.c
 $(T)/ramdisk:  tests/test_ramdisk.c  fs/ramdisk.c fs/ramfs.c \
