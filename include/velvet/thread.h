@@ -15,6 +15,7 @@
 #include <stdbool.h>
 
 #include <asm/thread.h>
+#include <velvet/timer.h>
 
 struct addrspace;
 struct thread;
@@ -84,7 +85,12 @@ struct thread {
 
     bool     stopped;
 
-    uint64_t wake_at;           /* tick its wait ends on, 0 for none */
+    /*
+     * when its wait ends if nothing it waits for comes first, ms since
+     * boot, 0 for never, and the timer that ends it then
+     */
+    uint64_t u_wake_at;
+    struct ktimer wake_timer;
 
     struct cpu_usage cpu;       /* what it has had of the cpus */
     int      i_last_cpu;        /* the core it ran on last, or is on */

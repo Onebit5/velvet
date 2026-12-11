@@ -469,7 +469,7 @@ TEST_BINS := $(T)/kprintf $(T)/mm $(T)/buddy $(T)/slab \
              $(T)/mouse $(T)/init $(T)/mkfs \
              $(T)/net \
              $(T)/tcp \
-             $(T)/signal $(T)/futex $(T)/ansi \
+             $(T)/signal $(T)/futex $(T)/timer $(T)/ansi \
              $(T)/termios $(T)/string \
              $(T)/epoch $(T)/pressure $(T)/hash $(T)/chacha20 \
              $(T)/loadavg \
@@ -656,6 +656,9 @@ $(T)/signal:   tests/test_signal.c   sched/signal.c \
 # sleeping is the scheduler's, and is stood in for by the suite
 $(T)/futex:    tests/test_futex.c    sched/futex.c sched/spinlock.c \
                arch/x86_64/uaccess.c lib/string.c
+# the order timers go off in, and how often one that repeats does: the
+# list alone, fed the time by the suite rather than by a tick
+$(T)/timer:    tests/test_timer.c    sched/timer.c sched/spinlock.c
 # the escape sequences a program written for a real terminal sends. a
 # pure state machine, and fed one byte at a time by the suite because
 # that is what a program writing \033 and [2J separately produces

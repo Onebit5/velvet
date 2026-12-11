@@ -14,6 +14,7 @@
 #include <asm/interrupts.h>
 #include <asm/irq.h>
 #include <velvet/sched.h>
+#include <velvet/timer.h>
 
 #define PIT_CH0  0x40
 #define PIT_CH2  0x42
@@ -40,10 +41,12 @@ void pit_tick(bool b_user)
      * every core has its own timer and every one of them arrives here,
      * but there is only one clock. if all four counted, an hour would
      * pass in fifteen minutes and every sleep in the system would end
-     * early, so the boot core keeps time and the rest just schedule
+     * early, so the boot core keeps time and the rest just schedule.
+     * and the timers go off where the time is kept, as it moves
      */
     if (smp_this_cpu() == 0) {
         ticks++;
+        timer_run(pit_uptime_ms());
     }
 
     /* the cycle count a tick lands on is a little disorder for the generator */

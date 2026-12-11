@@ -65,6 +65,11 @@ enum lock_rank {
     LOCK_RANK_DEVICE,           /* input, pci, the disk, ramfs */
 
     LOCK_RANK_CLOCK,
+    /*
+     * the timers, whose expiries run under it and wake threads and raise
+     * signals: above anything a timer is set under, below what it wakes
+     */
+    LOCK_RANK_TIMER,
     LOCK_RANK_SCHED,            /* the run queue */
     LOCK_RANK_PROCESS,          /* the process table, which sched reaches into */
     LOCK_RANK_HEAP,             /* slab, and kmalloc above it */

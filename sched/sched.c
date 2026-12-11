@@ -8,6 +8,7 @@
 #include <velvet/sched.h>
 #include <asm/cpu.h>
 #include <velvet/thread.h>
+#include <velvet/timer.h>
 #include <velvet/pit.h>
 #include <velvet/pmm.h>
 #include <velvet/addrspace.h>
@@ -131,12 +132,17 @@ uint64_t sched_quantum_ms(void)
     return QUANTUM_TICKS * (1000 / CLOCK_TICK_HZ);
 }
 
+static void woken_on_time(void *p_arg);
+
 void sched_add(struct thread *t)
 {
     /* the ring, not `current`. */
     if (ring == NULL) {
         panic("sched_add before sched_init, the wheel hath no hub yet");
     }
+
+    t->wake_timer.expire = woken_on_time;
+    t->wake_timer.p_arg = t;
 
     uint64_t flags = spin_lock_irq(&sched_lock);
     t->next = ring->next;
@@ -179,6 +185,12 @@ static void reap_dead(void)
 
     for (int i = 0; i < n; i++) {
         /*
+         * and one killed with a time limit on its wait has a timer that
+         * would go off in freed memory. stopped here, outside the lock,
+         * since its expiry takes the lock under the timers'
+         */
+        timer_stop(&dead[i]->wake_timer);
+        /*
          * a thread that was *killed* never ran thread_exit, so this is
          * the only place its pipe ends get released. outside the lock,
          * because closing one wakes whoever is waiting on it
@@ -206,18 +218,12 @@ static void wake(struct thread *t)
     }
 }
 
-/* the waits whose time is up, asleep or not yet */
-static void wake_sleepers(void)
+/* a wait whose time is up, asleep or not yet: from the tick, the timers' */
+static void woken_on_time(void *p_arg)
 {
-    uint64_t now = pit_ticks();
-    struct thread *t = current;
-    do {
-        if (t->wake_at != 0 && now >= t->wake_at) {
-            t->wake_at = 0;
-            wake(t);
-        }
-        t = t->next;
-    } while (t != current);
+    uint64_t flags = spin_lock_irq(&sched_lock);
+    wake(p_arg);
+    spin_unlock_irq(&sched_lock, flags);
 }
 
 /* is this thread one of the idle threads, anybody's, not just the kernel's? */
@@ -393,16 +399,20 @@ void wait_add(struct waitq *q, struct wait_entry *p_entry)
     spin_unlock_irq(&sched_lock, flags);
 }
 
+/*
+ * by a timer of its own, due u_ms on from now on the clock the tick
+ * moves: the first tick that is that late or later ends it, so a wait
+ * for less than a tick lasts until the next one
+ */
 void wait_timeout(uint64_t u_ms)
 {
-    uint64_t u_ticks = (u_ms * PIT_HZ) / 1000;
-    if (u_ticks == 0 && u_ms > 0) {
-        u_ticks = 1;    /* asking for less than a tick still costs a tick */
-    }
+    struct thread *t = sched_current();
+    uint64_t u_due = pit_uptime_ms() + u_ms;
     uint64_t flags = spin_lock_irq(&sched_lock);
-    current->wake_at = pit_ticks() + u_ticks;
-    current->b_waiting = true;
+    t->u_wake_at = u_due;
+    t->b_waiting = true;
     spin_unlock_irq(&sched_lock, flags);
+    timer_set(&t->wake_timer, u_due);
 }
 
 void wait_sleep(void)
@@ -428,13 +438,19 @@ void wait_sleep(void)
     spin_unlock_irq(&sched_lock, flags);
 }
 
+/*
+ * the timer first: stopped, it has finished going off, and nothing it
+ * did is left to come after the wake is forgotten
+ */
 void wait_end(void)
 {
+    struct thread *t = sched_current();
+    timer_stop(&t->wake_timer);
     uint64_t flags = spin_lock_irq(&sched_lock);
-    unqueue_all(current);
-    current->wake_at = 0;
-    current->b_waiting = false;
-    current->b_woken = false;
+    unqueue_all(t);
+    t->u_wake_at = 0;
+    t->b_waiting = false;
+    t->b_woken = false;
     spin_unlock_irq(&sched_lock, flags);
 }
 
@@ -612,7 +628,6 @@ void sched_tick(bool b_user)
     if (cpu_id() == 0 && ++s_u_load_ticks % LOAD_EVERY == 0) {
         fold_load(count_runnable(NULL) * LOAD_ONE);
     }
-    wake_sleepers();
 
     if (--ME->quantum_left <= 0) {
         schedule();
@@ -658,8 +673,9 @@ static void dump_one(struct thread *t)
         kprintf("  pid %d, %lu pages", t->pid, addrspace_frames(t->space));
     }
     if (t->state == THREAD_SLEEPING) {
-        kprintf(" (%lu ticks)", t->wake_at > pit_ticks()
-                                ? t->wake_at - pit_ticks() : 0);
+        uint64_t u_now = pit_uptime_ms();
+        kprintf(" (%lu ticks)", t->u_wake_at > u_now
+                                ? (t->u_wake_at - u_now) * PIT_HZ / 1000 : 0);
     }
     if (t->stack_phys == 0) {
         kprintf("   (bootloader's)");
@@ -897,6 +913,8 @@ void sched_init(void)
     boot_thread.stack_pages = 0;
     boot_thread.next = &boot_thread;    /* a ring of one, for now */
     boot_thread.p_waits = NULL;
+    boot_thread.wake_timer.expire = woken_on_time;
+    boot_thread.wake_timer.p_arg = &boot_thread;
     boot_thread.cpu = (struct cpu_usage){ 0 };
     boot_thread.i_last_cpu = 0;
     boot_thread.from_heap = false;      /* it lives in .bss */

@@ -111,6 +111,29 @@ and the reader does not wait for something that already happened. a
 thread in no wait keeps nothing, so a wake that came before its wait
 began, its start from parked among them, never cuts that wait short.
 
+timers
+------
+
+something to be done at a time is a ``struct ktimer``: when, in ms since
+boot, and what to do. every timer that is on is on one list, soonest
+first, so the tick looks at the head and stops at the first that is not
+due however many there are, and the first core, the one that keeps the
+time, runs the list as it moves the clock. a wait's time limit is a timer, one in each thread, and a sleep is
+a wait on no queue with a time limit. until 0.4.12 every core's tick
+walked every thread for the sleepers whose time had come.
+
+an expiry runs under the list's lock, and that is what makes
+``timer_stop()`` mean the timer is not going off either: whatever it was
+doing is done by the time the call returns, and its memory is its
+owner's again. a thread's timer is stopped as its wait ends, and before
+the thread is freed. the price is what an expiry may do: wake threads and
+raise signals, whose locks rank above the timers', and never set or stop
+a timer.
+
+a timer goes off once. one that repeats is set again by its owner, for
+the first of its times after now counted from when it was last due, as
+what it raised is taken.
+
 locks
 -----
 
@@ -148,6 +171,7 @@ locks of *lower* rank. it is checked, not hoped for.
     LOCK_RANK_SHARED    pages spaces share, and a file's bytes under them
     LOCK_RANK_DEVICE    input, pci, the disk
     LOCK_RANK_CLOCK     the cmos clock, a leaf: anything may ask it
+    LOCK_RANK_TIMER     the timers, whose expiries wake and signal under it
     LOCK_RANK_SCHED     the run queue
     LOCK_RANK_PROCESS   the process table, which sched reaches into
     LOCK_RANK_HEAP      slab, and kmalloc above it
@@ -974,6 +998,10 @@ scheduler is built on rather than an implementation detail of it.
     ``waitq_enqueue`` uses, ``b_waiting``, whether it is in a wait, and
     ``b_woken``, whether anything has woken that wait.
 
+``uint64_t u_wake_at;``
+    when its wait ends if nothing it waits for comes first, 0 for never,
+    and ``wake_timer``, the timer that ends it then.
+
 ``int pid;``
     which program this thread is running, or 0 for a kernel thread.
 
@@ -991,6 +1019,33 @@ scheduler is built on rather than an implementation detail of it.
 
 ``void thread_free_stack(struct thread *t);``
     hand a dead thread's stack back to the pmm, guard page and all
+
+
+the timer interface
+---------------------
+
+something to be done at a time. the list is the kernel's one place for
+deadlines: a wait's time limit and a sleep are each a timer on it, and
+the tick on the core that keeps the time runs it.
+
+``struct ktimer { uint64_t u_due; ...``
+    a time in ms since boot, and what is done then, ``expire(p_arg)``,
+    once, from the tick and under the list's lock: it may wake and
+    signal, and may not set or stop a timer.
+
+``struct timer_setting timer_set(struct ktimer *p_timer, uint64_t u_due);``
+    on, due at u_due, whether it was on or not, and what it was set to
+    before, under one hold of the lock.
+
+``struct timer_setting timer_stop(struct ktimer *p_timer);``
+    off, and what it was set to. an expiry already going is finished by
+    the time it returns.
+
+``struct timer_setting timer_read(const struct ktimer *p_timer);``
+    what it is set to.
+
+``void timer_run(uint64_t u_now);``
+    everything due by u_now gone off, soonest first.
 
 
 the usermode interface
