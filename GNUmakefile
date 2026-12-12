@@ -255,14 +255,15 @@ SELFTEST_ROOT := busybox/testsuite fs/blockdev fs/fatorphan fs/fatsweep \
 
 # the tests written to say the same on any kernel with the interface
 # this one has: threads, futexes, posix_spawn, what a process has had of
-# the cpus, a process's own directory in /proc and what /proc says of the
-# machine, asked through a libc that has never heard of this kernel.
+# the cpus, the interval timer, a process's own directory in /proc and
+# what /proc says of the machine, asked through a libc that has never
+# heard of this kernel.
 # the host target of make kselftest runs them as programs on the machine
 # the build is on as well, and each saying ok there is the check that
 # what they ask is answered the same on both
 SELFTEST_BOTH := fs/procself fs/procstat fs/ps fs/rename mm/meminfo mm/shared \
-                 sched/futex sched/pthread sched/robust sched/script \
-                 sched/spawn sched/usage
+                 sched/futex sched/itimer sched/pthread sched/robust \
+                 sched/script sched/spawn sched/usage
 
 # the image's /init: asks which tests to run, runs each as a guest and
 # powers the machine off. built the way a test is, since it is a program
