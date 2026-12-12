@@ -15,6 +15,7 @@
 #include <stdbool.h>
 #include <velvet/path.h>
 #include <velvet/thread.h>
+#include <velvet/timer.h>
 #include <uapi/velvet/resource.h>
 
 struct pipe;
@@ -79,8 +80,14 @@ struct process {
 
     struct signal_state sig;    /* every thread's actions, and its pending */
 
-    uint64_t alarm_at;          /* when ITIMER_REAL is due, ms since boot */
-    uint64_t u_alarm_every;     /* and how often after that, 0 for once */
+    /*
+     * ITIMER_REAL: the timer that raises SIGALRM, when it was last set to
+     * be due and how often it repeats, 0 for once, those two changed
+     * under the alarms' lock in process.c
+     */
+    struct ktimer alarm;
+    uint64_t u_alarm_due;
+    uint64_t u_alarm_every;
     bool     b_vforked;         /* its parent waits until it execs or ends */
 
     uint64_t started_ms;
@@ -433,13 +440,17 @@ enum signal_action process_take_signal(int i_tid, int *sig_out,
 /*
  * ITIMER_REAL: SIGALRM u_value_ms from now and every u_every_ms after,
  * 0 for never, with what was set before in the two outs, which may be
- * NULL
+ * NULL. it goes off from the tick, whatever the process is doing, one
+ * that repeats is set again as its SIGALRM is taken, and it stops when
+ * the process ends
  */
 void process_set_timer(int i_pid, uint64_t u_value_ms, uint64_t u_every_ms,
                        uint64_t u_now_ms, uint64_t *p_old_value,
                        uint64_t *p_old_every);
 
-void process_check_alarms(uint64_t now_ms);
+/* what ITIMER_REAL has left of u_now_ms and how often it repeats */
+void process_get_timer(int i_pid, uint64_t u_now_ms, uint64_t *p_left,
+                       uint64_t *p_every);
 
 
 /*

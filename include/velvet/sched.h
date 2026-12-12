@@ -43,12 +43,24 @@ void sched_capture(struct kcapture *p_cap);
 
 void sched_add(struct thread *t);
 
-struct waitq {
-    struct thread *head;
-};
+/*
+ * a wait, in the order it is done: the caller on each queue it waits on
+ * by an entry of its own, and woken u_ms from now if nothing wakes it
+ * first; then asleep, unless it was woken since its wait began; then off
+ * every queue, its entries its own again. a caller holding a lock of its
+ * own lets go of it before the sleep, and a wake that comes in between
+ * is kept for the sleep, which then does not happen. the wait may end
+ * with nothing it waits for come, so a caller looks again
+ */
+void wait_add(struct waitq *q, struct wait_entry *p_entry);
+void wait_timeout(uint64_t u_ms);
+void wait_sleep(void);
+void wait_end(void);
 
+/* parked on one queue until somebody wakes it: enqueue and sleep */
 void waitq_block(struct waitq *q);
 
+/* the same in two halves, by the entry the caller's thread has */
 void waitq_enqueue(struct waitq *q);
 void waitq_sleep(void);
 
@@ -171,7 +183,5 @@ void sched_wake_thread(int id);
 
 void sched_set_stopped(int id, bool stopped);
 bool sched_thread_stopped(int id);
-
-void waitq_remove(struct waitq *q, struct thread *t);
 
 #endif

@@ -128,7 +128,8 @@ static struct thread *create(const char *name, void (*entry)(void *),
 
     t->state       = parked ? THREAD_BLOCKED : THREAD_READY;
     t->on_cpu      = -1;    /* ready is not the same as running */
-    t->wake_at     = 0;
+    t->u_wake_at   = 0;
+    t->wake_timer  = (struct ktimer){ 0 };
     t->cpu         = (struct cpu_usage){ 0 };
     t->i_last_cpu  = -1;
     t->entry       = entry;
@@ -141,10 +142,12 @@ static struct thread *create(const char *name, void (*entry)(void *),
         t->console = (maker != NULL) ? maker->console : 0;
     }
     t->next        = NULL;
-    t->wait_next   = NULL;
+    t->p_waits     = NULL;
+    t->own_entry   = (struct wait_entry){ 0 };
+    t->b_waiting   = false;
+    t->b_woken     = false;
     t->from_heap   = true;
     t->space       = NULL;
-    t->waiting_on  = NULL;
     t->pid         = 0;
 
     thread_set_name(t, name);

@@ -8,6 +8,7 @@
 #include <velvet/sched.h>
 #include <asm/cpu.h>
 #include <velvet/thread.h>
+#include <velvet/timer.h>
 #include <velvet/pit.h>
 #include <velvet/pmm.h>
 #include <velvet/addrspace.h>
@@ -131,6 +132,8 @@ uint64_t sched_quantum_ms(void)
     return QUANTUM_TICKS * (1000 / CLOCK_TICK_HZ);
 }
 
+static void woken_on_time(void *p_arg);
+
 void sched_add(struct thread *t)
 {
     /* the ring, not `current`. */
@@ -138,11 +141,16 @@ void sched_add(struct thread *t)
         panic("sched_add before sched_init, the wheel hath no hub yet");
     }
 
+    t->wake_timer.expire = woken_on_time;
+    t->wake_timer.p_arg = t;
+
     uint64_t flags = spin_lock_irq(&sched_lock);
     t->next = ring->next;
     ring->next = t;
     spin_unlock_irq(&sched_lock, flags);
 }
+
+static void unqueue_all(struct thread *t);
 
 /* free anything that has finished. */
 /* dead threads, unlinked under the lock and freed outside it. */
@@ -157,6 +165,12 @@ static void reap_dead(void)
     struct thread *t = current->next;
     while (t != current && n < 8) {
         if (t->state == THREAD_DEAD && t->on_cpu < 0) {
+            /*
+             * one killed as it ran on another core may have gone on
+             * queues after sched_kill took it off them, by entries in
+             * the memory about to be freed
+             */
+            unqueue_all(t);
             prev->next = t->next;
             dead[n++] = t;
             t = prev->next;
@@ -171,6 +185,12 @@ static void reap_dead(void)
 
     for (int i = 0; i < n; i++) {
         /*
+         * and one killed with a time limit on its wait has a timer that
+         * would go off in freed memory. stopped here, outside the lock,
+         * since its expiry takes the lock under the timers'
+         */
+        timer_stop(&dead[i]->wake_timer);
+        /*
          * a thread that was *killed* never ran thread_exit, so this is
          * the only place its pipe ends get released. outside the lock,
          * because closing one wakes whoever is waiting on it
@@ -182,24 +202,28 @@ static void reap_dead(void)
     }
 }
 
-static void unlink(struct waitq *q, struct thread *t);
-
-/* the ones asleep until a tick, and those on a queue with a time limit */
-static void wake_sleepers(void)
+/*
+ * something t waits for has come: if it is asleep, it wants a cpu, and
+ * if its wait has begun and it has not gone to sleep yet, its sleep is
+ * not to happen. a thread in no wait keeps nothing, so a wake that came
+ * before a wait began never cuts that wait short. the lock is held
+ */
+static void wake(struct thread *t)
 {
-    uint64_t now = pit_ticks();
-    struct thread *t = current;
-    do {
-        bool b_timed = t->state == THREAD_SLEEPING
-                       || (t->state == THREAD_BLOCKED && t->wake_at != 0);
-        if (b_timed && now >= t->wake_at) {
-            if (t->waiting_on != NULL) {
-                unlink(t->waiting_on, t);
-            }
-            t->state = THREAD_READY;
-        }
-        t = t->next;
-    } while (t != current);
+    if (t->b_waiting) {
+        t->b_woken = true;
+    }
+    if (t->state == THREAD_BLOCKED || t->state == THREAD_SLEEPING) {
+        t->state = THREAD_READY;
+    }
+}
+
+/* a wait whose time is up, asleep or not yet: from the tick, the timers' */
+static void woken_on_time(void *p_arg)
+{
+    uint64_t flags = spin_lock_irq(&sched_lock);
+    wake(p_arg);
+    spin_unlock_irq(&sched_lock, flags);
 }
 
 /* is this thread one of the idle threads, anybody's, not just the kernel's? */
@@ -336,19 +360,106 @@ void sched_yield(void)
     spin_unlock_irq(&sched_lock, flags);
 }
 
+/* e off the queue it is on, if it is on one. the lock is held */
+static void unqueue(struct wait_entry *e)
+{
+    if (e->pp_prev == NULL) {
+        return;
+    }
+    *e->pp_prev = e->p_next;
+    if (e->p_next != NULL) {
+        e->p_next->pp_prev = e->pp_prev;
+    }
+    e->p_next = NULL;
+    e->pp_prev = NULL;
+}
+
+/* t off every queue it waits on, its entries its own. the lock is held */
+static void unqueue_all(struct thread *t)
+{
+    for (struct wait_entry *e = t->p_waits; e != NULL; e = e->p_also) {
+        unqueue(e);
+    }
+    t->p_waits = NULL;
+}
+
+void wait_add(struct waitq *q, struct wait_entry *p_entry)
+{
+    uint64_t flags = spin_lock_irq(&sched_lock);
+    p_entry->p_thread = current;
+    p_entry->p_next = q->p_head;
+    p_entry->pp_prev = &q->p_head;
+    if (q->p_head != NULL) {
+        q->p_head->pp_prev = &p_entry->p_next;
+    }
+    q->p_head = p_entry;
+    p_entry->p_also = current->p_waits;
+    current->p_waits = p_entry;
+    current->b_waiting = true;
+    spin_unlock_irq(&sched_lock, flags);
+}
+
+/*
+ * by a timer of its own, due u_ms on from now on the clock the tick
+ * moves: the first tick that is that late or later ends it, so a wait
+ * for less than a tick lasts until the next one
+ */
+void wait_timeout(uint64_t u_ms)
+{
+    struct thread *t = sched_current();
+    uint64_t u_due = pit_uptime_ms() + u_ms;
+    uint64_t flags = spin_lock_irq(&sched_lock);
+    t->u_wake_at = u_due;
+    t->b_waiting = true;
+    spin_unlock_irq(&sched_lock, flags);
+    timer_set(&t->wake_timer, u_due);
+}
+
+void wait_sleep(void)
+{
+    uint64_t flags = spin_lock_irq(&sched_lock);
+
+    /*
+     * woken since its wait began, between going on its queues and
+     * getting here: what it waits for may have come, and there is nothing
+     * to sleep through. that gap is the whole reason a wait is several
+     * calls, and what lets a caller let go of its own lock in the middle
+     * without losing the wake. one no longer running was killed, and its
+     * sleep is the last thing it does
+     */
+    if (!current->b_woken) {
+        if (current->state == THREAD_RUNNING) {
+            current->state = (current->p_waits != NULL) ? THREAD_BLOCKED
+                                                        : THREAD_SLEEPING;
+        }
+        schedule();
+    }
+
+    spin_unlock_irq(&sched_lock, flags);
+}
+
+/*
+ * the timer first: stopped, it has finished going off, and nothing it
+ * did is left to come after the wake is forgotten
+ */
+void wait_end(void)
+{
+    struct thread *t = sched_current();
+    timer_stop(&t->wake_timer);
+    uint64_t flags = spin_lock_irq(&sched_lock);
+    unqueue_all(t);
+    t->u_wake_at = 0;
+    t->b_waiting = false;
+    t->b_woken = false;
+    spin_unlock_irq(&sched_lock, flags);
+}
+
 void waitq_enqueue_for(struct waitq *q, uint64_t u_ms)
 {
-    uint64_t u_ticks = (u_ms * PIT_HZ) / 1000;
-    if (u_ticks == 0 && u_ms > 0) {
-        u_ticks = 1;
+    wait_add(q, &sched_current()->own_entry);
+    if (u_ms != 0) {
+        wait_timeout(u_ms);
     }
-    uint64_t flags = spin_lock_irq(&sched_lock);
-    current->wait_next = q->head;
-    current->waiting_on = q;
-    q->head = current;
-    current->wake_at = (u_ms != 0) ? pit_ticks() + u_ticks : 0;
-    current->state = THREAD_BLOCKED;
-    spin_unlock_irq(&sched_lock, flags);
 }
 
 void waitq_enqueue(struct waitq *q)
@@ -358,20 +469,8 @@ void waitq_enqueue(struct waitq *q)
 
 void waitq_sleep(void)
 {
-    uint64_t flags = spin_lock_irq(&sched_lock);
-
-    /*
-     * if somebody woke the kernel between enqueueing and getting here, the kernel is
-     * already READY and there is nothing to sleep through. that gap is
-     * the whole reason these are two calls: it is what lets a caller
-     * drop its own lock in the middle without losing the wakeup
-     */
-    if (current->state == THREAD_BLOCKED) {
-        schedule();
-    }
-    current->waiting_on = NULL;
-
-    spin_unlock_irq(&sched_lock, flags);
+    wait_sleep();
+    wait_end();
 }
 
 void waitq_block(struct waitq *q)
@@ -380,22 +479,15 @@ void waitq_block(struct waitq *q)
     waitq_sleep();
 }
 
+/* every waiter woken, and the queue empty */
 void waitq_wake_all(struct waitq *q)
 {
     uint64_t flags = spin_lock_irq(&sched_lock);
-
-    struct thread *t = q->head;
-    while (t != NULL) {
-        struct thread *next = t->wait_next;
-        t->wait_next = NULL;
-        t->waiting_on = NULL;
-        if (t->state == THREAD_BLOCKED) {
-            t->state = THREAD_READY;
-        }
-        t = next;
+    while (q->p_head != NULL) {
+        struct wait_entry *e = q->p_head;
+        unqueue(e);
+        wake(e->p_thread);
     }
-    q->head = NULL;
-
     spin_unlock_irq(&sched_lock, flags);
 }
 
@@ -438,6 +530,11 @@ bool sched_thread_stopped(int id)
     return stopped;
 }
 
+/*
+ * its wait woken, whatever it waits on: a signal for it is not on any
+ * of its queues. it goes off them as its wait ends. one parked, or
+ * asleep in no wait at all, is only made runnable
+ */
 void sched_wake_thread(int id)
 {
     uint64_t flags = spin_lock_irq(&sched_lock);
@@ -445,14 +542,7 @@ void sched_wake_thread(int id)
     struct thread *t = current;
     do {
         if (t->id == id) {
-            if (t->state == THREAD_BLOCKED || t->state == THREAD_SLEEPING) {
-                if (t->waiting_on != NULL) {
-                    struct waitq *q = t->waiting_on;
-                    t->waiting_on = NULL;
-                    unlink(q, t);   /* the lock is already the kernel's */
-                }
-                t->state = THREAD_READY;
-            }
+            wake(t);
             break;
         }
         t = t->next;
@@ -461,40 +551,11 @@ void sched_wake_thread(int id)
     spin_unlock_irq(&sched_lock, flags);
 }
 
-/* the guts, for callers already holding the lock. */
-static void unlink(struct waitq *q, struct thread *t)
-{
-    struct thread **link = &q->head;
-    while (*link != NULL) {
-        if (*link == t) {
-            *link = t->wait_next;
-            t->wait_next = NULL;
-            t->waiting_on = NULL;
-            break;
-        }
-        link = &(*link)->wait_next;
-    }
-}
-
-void waitq_remove(struct waitq *q, struct thread *t)
-{
-    uint64_t flags = spin_lock_irq(&sched_lock);
-    unlink(q, t);
-    spin_unlock_irq(&sched_lock, flags);
-}
-
 void sleep_ms(uint64_t ms)
 {
-    uint64_t ticks = (ms * PIT_HZ) / 1000;
-    if (ticks == 0 && ms > 0) {
-        ticks = 1;      /* asking for less than a tick still costs a tick */
-    }
-
-    uint64_t flags = spin_lock_irq(&sched_lock);
-    current->wake_at = pit_ticks() + ticks;
-    current->state = THREAD_SLEEPING;
-    schedule();
-    spin_unlock_irq(&sched_lock, flags);
+    wait_timeout(ms);
+    wait_sleep();
+    wait_end();
 }
 
 /*
@@ -567,7 +628,6 @@ void sched_tick(bool b_user)
     if (cpu_id() == 0 && ++s_u_load_ticks % LOAD_EVERY == 0) {
         fold_load(count_runnable(NULL) * LOAD_ONE);
     }
-    wake_sleepers();
 
     if (--ME->quantum_left <= 0) {
         schedule();
@@ -613,8 +673,9 @@ static void dump_one(struct thread *t)
         kprintf("  pid %d, %lu pages", t->pid, addrspace_frames(t->space));
     }
     if (t->state == THREAD_SLEEPING) {
-        kprintf(" (%lu ticks)", t->wake_at > pit_ticks()
-                                ? t->wake_at - pit_ticks() : 0);
+        uint64_t u_now = pit_uptime_ms();
+        kprintf(" (%lu ticks)", t->u_wake_at > u_now
+                                ? (t->u_wake_at - u_now) * PIT_HZ / 1000 : 0);
     }
     if (t->stack_phys == 0) {
         kprintf("   (bootloader's)");
@@ -807,14 +868,10 @@ enum sched_kill_result sched_kill(int id)
                 result = SCHED_KILL_NO_SUCH;    /* already gone */
             } else {
                 /*
-                 * if it is parked on a queue, take it off before the
-                 * reaper frees it out from under that queue
+                 * if it is parked on queues, take it off them before the
+                 * reaper frees it out from under them
                  */
-                if (t->waiting_on != NULL) {
-                    struct waitq *q = t->waiting_on;
-                    t->waiting_on = NULL;
-                    unlink(q, t);   /* the lock is already the kernel's */
-                }
+                unqueue_all(t);
                 i_pid = t->pid;
                 i_tid = t->i_tid;
                 hand_over(t);
@@ -855,7 +912,9 @@ void sched_init(void)
     boot_thread.stack_phys = 0;     /* the bootloader's, not the kernel's to free */
     boot_thread.stack_pages = 0;
     boot_thread.next = &boot_thread;    /* a ring of one, for now */
-    boot_thread.wait_next = NULL;
+    boot_thread.p_waits = NULL;
+    boot_thread.wake_timer.expire = woken_on_time;
+    boot_thread.wake_timer.p_arg = &boot_thread;
     boot_thread.cpu = (struct cpu_usage){ 0 };
     boot_thread.i_last_cpu = 0;
     boot_thread.from_heap = false;      /* it lives in .bss */

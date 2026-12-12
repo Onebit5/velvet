@@ -83,18 +83,57 @@ a thread that needs to wait for something other than the clock parks on a
 ``struct waitq``. the keyboard has one, which is how a program sits at a
 prompt costing zero cpu until you press a key.
 
-the subtle part is the handoff: ``waitq_block()`` **must be entered with
-interrupts off and returns with them still off**, so that "look in the
-buffer, find it empty, go to sleep" is one atomic move. get that wrong and a
-key arriving in the gap between the check and the sleep is lost forever, and
-the reader waits for something that already happened.
+a queue is a list of **entries**, not of threads, and a thread waits on as
+many queues as it has entries on: a wait for a pipe, a terminal and a
+socket at once is one thread on three queues, woken by whichever moves
+first. an entry is the waiter's own memory, on its stack, or in the
+thread itself for the one queue most waits are on (``own_entry``), and a
+thread chains its entries, so the end of its wait, or its death, takes it
+off every queue it is on.
 
-``waitq_enqueue()`` / ``waitq_sleep()`` are the same thing in two halves,
-for a caller holding a lock of its own: go on the queue, then drop the lock,
-then sleep. a **lock must never be held across the sleep**. turning
-interrupts off is a property of a thread and rides through a context switch
-harmlessly, but a lock is a property of the machine, and a sleeping thread
-holding one is a machine where nobody else can ever have it.
+a wait is ``wait_add()`` on each queue, ``wait_timeout()`` for a time
+limit, ``wait_sleep()`` and ``wait_end()``, in that order, and
+``waitq_enqueue()``, ``waitq_sleep()`` and ``waitq_block()`` are the one
+queue case of it. a caller holding a lock of its own goes on its queues,
+lets go of the lock, and then sleeps. a **lock must never be held across
+the sleep**. turning interrupts off is a property of a thread and rides
+through a context switch harmlessly, but a lock is a property of the
+machine, and a sleeping thread holding one is a machine where nobody else
+can ever have it.
+
+the subtle part is the gap that leaves: what the caller looked for under
+its lock and did not find can come between letting go and the sleep. so a
+wake is kept. from the first queue or time limit of a wait to its end,
+``b_waiting``, waking the thread sets ``b_woken`` whether it is asleep or
+not, and a sleep that finds it set does not happen. a key put on the
+queue in the gap ends the sleep before it begins rather than being lost,
+and the reader does not wait for something that already happened. a
+thread in no wait keeps nothing, so a wake that came before its wait
+began, its start from parked among them, never cuts that wait short.
+
+timers
+------
+
+something to be done at a time is a ``struct ktimer``: when, in ms since
+boot, and what to do. every timer that is on is on one list, soonest
+first, so the tick looks at the head and stops at the first that is not
+due however many there are, and the first core, the one that keeps the
+time, runs the list as it moves the clock. a wait's time limit is a timer, one in each thread, and a sleep is
+a wait on no queue with a time limit. until 0.4.12 every core's tick
+walked every thread for the sleepers whose time had come.
+
+an expiry runs under the list's lock, and that is what makes
+``timer_stop()`` mean the timer is not going off either: whatever it was
+doing is done by the time the call returns, and its memory is its
+owner's again. a thread's timer is stopped as its wait ends, and before
+the thread is freed. the price is what an expiry may do: wake threads and
+raise signals, whose locks rank above the timers', and never set or stop
+a timer.
+
+a timer goes off once. one that repeats is set again by its owner, for
+the first of its times after now counted from when it was last due, as
+what it raised is taken: a program's alarm whose signal nobody takes is
+not going off again and again meanwhile.
 
 locks
 -----
@@ -133,6 +172,8 @@ locks of *lower* rank. it is checked, not hoped for.
     LOCK_RANK_SHARED    pages spaces share, and a file's bytes under them
     LOCK_RANK_DEVICE    input, pci, the disk
     LOCK_RANK_CLOCK     the cmos clock, a leaf: anything may ask it
+    LOCK_RANK_ALARM     what each process's alarm is set to
+    LOCK_RANK_TIMER     the timers, whose expiries wake and signal under it
     LOCK_RANK_SCHED     the run queue
     LOCK_RANK_PROCESS   the process table, which sched reaches into
     LOCK_RANK_HEAP      slab, and kmalloc above it
@@ -509,8 +550,13 @@ the table means.
 ``uint64_t sig_trampoline;``
     where a handler returns to, in the program's own text.
 
-``uint64_t alarm_at;``
-    when SIGALRM is due, in milliseconds since boot.
+``struct ktimer alarm;``
+    ITIMER_REAL, which raises SIGALRM from the tick when it is due,
+    whatever the process is doing, with ``u_alarm_due`` and
+    ``u_alarm_every``, when it was last set to be due and how often it
+    repeats. one that repeats is set again as its SIGALRM is taken, on
+    its beat, and the alarm is stopped as the process ends, before its
+    slot can be anybody else's.
 
 ``int      killed_by;``
     how it ended, when it ended by signal rather than by exiting.
@@ -606,14 +652,13 @@ the table means.
 ``enum signal_action process_take_signal(int pid, int *sig_out, uint64_t *handler_out);``
     what to do about the signal now due, if any.
 
-``/* set or clear the alarm. */ uint64_t process_set_alarm(int pid, uint64_t seconds, uint64_t now_ms);``
-    the process died because of a signal rather than by exiting
+``void process_set_timer(i_pid, u_value_ms, u_every_ms, u_now_ms, ...);``
+    ITIMER_REAL set, or stopped for a u_value_ms of 0, and what it was
+    set to before: what ``alarm`` and ``setitimer`` do.
 
-``uint64_t process_set_alarm(int pid, uint64_t seconds, uint64_t now_ms);``
-    set or clear the alarm.
-
-``void process_check_alarms(uint64_t now_ms);``
-    raise SIGALRM on anything whose deadline has passed.
+``void process_get_timer(i_pid, u_now_ms, p_left, p_every);``
+    what it has left, never 0 for one that is on, and how often it
+    repeats: ``getitimer``.
 
 ``bool process_interrupt_pending(int i_tid);``
     whether a thread has a signal to look at, which is what ends a call
@@ -784,14 +829,30 @@ ready, goes to sleep, or stops existing.
 ``void sched_add(struct thread *t);``
     drop a freshly built thread into the run queue.
 
-``struct waitq { struct thread *head;``
-    a place for threads to wait for something that isnt a clock.
+``struct waitq { struct wait_entry *p_head; };``
+    a place for threads to wait for something that isnt a clock: the
+    entries they wait on it by.
+
+``void wait_add(struct waitq *q, struct wait_entry *p_entry);``
+    the caller on one more queue, by an entry that stays its own until its
+    wait ends.
+
+``void wait_timeout(uint64_t u_ms);``
+    and woken u_ms from now if nothing it waits on is first.
+
+``void wait_sleep(void);``
+    asleep until something it waits on is woken, unless something was
+    since the wait began, which was kept for this.
+
+``void wait_end(void);``
+    off every queue it was on, and the kept wake forgotten.
 
 ``void waitq_block(struct waitq *q);``
     park the running thread until somebody wakes this queue.
 
 ``void waitq_enqueue(struct waitq *q);``
-    the same thing in two halves, for a caller holding a lock of its own.
+    the same thing in two halves, for a caller holding a lock of its own,
+    by the thread's own entry.
 
 ``bool sched_join(unsigned cpu, const char *idle_name);``
     a core other than the first, joining the scheduler.
@@ -818,7 +879,8 @@ ready, goes to sleep, or stops existing.
     the name of whatever a given core is running this instant, for `cpus`
 
 ``void waitq_wake_all(struct waitq *q);``
-    wake everyone parked on the queue. safe to call from an irq
+    wake everyone parked on the queue, and empty it. safe to call from an
+    irq
 
 ``void sched_dump(void);``
     walk the run queue (for the `ps` command in m6)
@@ -870,13 +932,12 @@ ready, goes to sleep, or stops existing.
     mark a thread dead so the reaper collects it.
 
 ``void sched_wake_thread(int id);``
-    make a thread runnable wherever it is: asleep, or parked on a queue.
+    wake a thread's wait, whatever it waits on: runnable if it is asleep,
+    and its sleep kept from happening if its wait has begun and it is not
+    asleep yet. one parked is only made runnable.
 
 ``void sched_set_stopped(int id, bool stopped);``
     stop a thread, or let it go again.
-
-``void waitq_remove(struct waitq *q, struct thread *t);``
-    take one thread off a queue without waking it.
 
 
 the spinlock interface
@@ -938,8 +999,14 @@ scheduler is built on rather than an implementation detail of it.
 ``bool from_heap;``
     the boot thread is a static, everything else came from kmalloc.
 
-``struct waitq  *waiting_on;``
-    the queue this thread is parked on, and the next one along it.
+``struct wait_entry *p_waits;``
+    the entries it is on queues by, chained, ``own_entry`` the one
+    ``waitq_enqueue`` uses, ``b_waiting``, whether it is in a wait, and
+    ``b_woken``, whether anything has woken that wait.
+
+``uint64_t u_wake_at;``
+    when its wait ends if nothing it waits for comes first, 0 for never,
+    and ``wake_timer``, the timer that ends it then.
 
 ``int pid;``
     which program this thread is running, or 0 for a kernel thread.
@@ -958,6 +1025,37 @@ scheduler is built on rather than an implementation detail of it.
 
 ``void thread_free_stack(struct thread *t);``
     hand a dead thread's stack back to the pmm, guard page and all
+
+
+the timer interface
+---------------------
+
+something to be done at a time. the list is the kernel's one place for
+deadlines: a wait's time limit, a sleep and a program's alarm are each a
+timer on it, and the tick on the core that keeps the time runs it.
+
+``struct ktimer { uint64_t u_due; ...``
+    a time in ms since boot, and what is done then, ``expire(p_arg)``,
+    once, from the tick and under the list's lock: it may wake and
+    signal, and may not set or stop a timer.
+
+``struct timer_setting timer_set(struct ktimer *p_timer, uint64_t u_due);``
+    on, due at u_due, whether it was on or not, and what it was set to
+    before, under one hold of the lock.
+
+``struct timer_setting timer_stop(struct ktimer *p_timer);``
+    off, and what it was set to. an expiry already going is finished by
+    the time it returns.
+
+``struct timer_setting timer_read(const struct ktimer *p_timer);``
+    what it is set to.
+
+``void timer_run(uint64_t u_now);``
+    everything due by u_now gone off, soonest first.
+
+``uint64_t timer_forward(uint64_t *p_due, uint64_t u_every, uint64_t u_now);``
+    a time on a beat moved on to the first of its times after u_now, and
+    how many beats that was: where something that repeats is due next.
 
 
 the usermode interface

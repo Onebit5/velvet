@@ -1210,13 +1210,6 @@ void syscall_from_user(struct pt_regs *p_regs)
 {
     uint64_t u_nr = p_regs->vector;
 
-    /*
-     * anything whose alarm has come due, before the delivery below,
-     * so a syscall that takes a while and crosses a deadline delivers
-     * the signal on its way out rather than on the next call
-     */
-    process_check_alarms(pit_uptime_ms());
-
     syscall_fn fn = (u_nr < NR_SYSCALLS) ? s_arr_table[u_nr] : NULL;
     int64_t i_result = (fn != NULL) ? fn(p_regs) : -ENOSYS;
 

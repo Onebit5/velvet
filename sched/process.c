@@ -6,6 +6,7 @@
  */
 
 #include <velvet/process.h>
+#include <velvet/pit.h>
 #include <asm/irq.h>
 #include <velvet/spinlock.h>
 #include <velvet/file.h>
@@ -172,6 +173,41 @@ void process_set_cwd(int pid, const char *path)
     spin_unlock_irq(&process_lock, flags);
 }
 
+/*
+ * what every process's alarm is set to, held while one is set, stopped
+ * or set again: a setitimer on one thread and a SIGALRM taken on
+ * another would each set the timer from what the other was replacing
+ */
+static struct spinlock s_alarm_lock = SPINLOCK("alarm", LOCK_RANK_ALARM);
+
+/*
+ * a process's ITIMER_REAL come due, from the tick and under the timers'
+ * lock. the slot is the process's while its alarm is on, since an ended
+ * process has had it stopped, so its pid is too
+ */
+static void alarm_rings(void *p_arg)
+{
+    const struct process *p = p_arg;
+    process_signal(p->pid, SIGALRM);
+}
+
+/*
+ * the process's slot, found under the lock and used after it: its alarm
+ * is set and stopped with the lock let go of, since an alarm going off
+ * takes it under the timers'. the slot stays the process's meanwhile, as
+ * the caller is one of its threads, or is ending it
+ */
+static struct process *live_slot(int i_pid)
+{
+    uint64_t u_flags = spin_lock_irq(&process_lock);
+    struct process *p = slot_for(i_pid);
+    if (p != NULL && p->exited) {
+        p = NULL;
+    }
+    spin_unlock_irq(&process_lock, u_flags);
+    return p;
+}
+
 int process_create(const char *name, int parent, int uid, bool announce,
                    uint64_t now_ms)
 {
@@ -202,6 +238,8 @@ int process_create(const char *name, int parent, int uid, bool announce,
          * field nobody sets below would start out as that process's
          */
         memset(p, 0, sizeof *p);
+        p->alarm.expire = alarm_rings;
+        p->alarm.p_arg = p;
 
         p->pid        = next_pid++;
         s_u_made++;
@@ -593,6 +631,20 @@ void process_exited(int pid, int code, uint64_t now_ms)
     bool b_first = false;
     int arr_groups[MAX_PROCESSES + 1];
     size_t sz_groups = 0;
+
+    /*
+     * its alarm stopped before it is marked ended: from then on the slot
+     * may be collected and made another process's, and an alarm still on
+     * would go off for that one, and be wiped out from under the list
+     */
+    uint64_t u_alarm = spin_lock_irq(&s_alarm_lock);
+    struct process *p_alive = live_slot(pid);
+    if (p_alive != NULL) {
+        timer_stop(&p_alive->alarm);
+        p_alive->u_alarm_every = 0;
+    }
+    spin_unlock_irq(&s_alarm_lock, u_alarm);
+
     uint64_t flags = spin_lock_irq(&process_lock);
     struct process *p = slot_for(pid);
     /*
@@ -1117,6 +1169,8 @@ struct signal_thread *process_thread_signals(int i_tid)
     return t == NULL ? NULL : &t->sig;
 }
 
+static void alarm_taken(int i_pid);
+
 /* thread i_tid and its process, or false when either is gone */
 static bool task_and_process(int i_tid, struct task **pp_task,
                              struct process **pp_proc)
@@ -1135,9 +1189,11 @@ enum signal_action process_take_signal(int i_tid, int *sig_out,
     struct task *t;
     struct process *p;
     enum signal_action a = SIGNAL_ACTION_NONE;
+    int i_alarmed = 0;
 
     if (task_and_process(i_tid, &t, &p)) {
         int sig = signal_next(&p->sig, &t->sig);
+        i_alarmed = (sig == SIGALRM) ? p->pid : 0;
         if (sig != 0) {
             a = signal_take(&p->sig, &t->sig, sig, act_out, old_mask_out,
                             origin_out);
@@ -1153,6 +1209,9 @@ enum signal_action process_take_signal(int i_tid, int *sig_out,
         recalc(t);
     }
     spin_unlock_irq(&process_lock, u_flags);
+    if (i_alarmed != 0) {
+        alarm_taken(i_alarmed);
+    }
     return a;
 }
 
@@ -1267,7 +1326,11 @@ int process_take_from(int i_tid, uint64_t u_set,
         }
         recalc(t);
     }
+    int i_alarmed = (i_sig == SIGALRM) ? p->pid : 0;
     spin_unlock_irq(&process_lock, u_flags);
+    if (i_alarmed != 0) {
+        alarm_taken(i_alarmed);
+    }
     return i_sig;
 }
 
@@ -1282,56 +1345,74 @@ int process_thread(int i_tid)
 
 
 
+/*
+ * what is left of a timer that is on: never 0, which says it is off, so
+ * one that is due and has not gone off yet has a moment left
+ */
+static uint64_t left_of(struct timer_setting set, uint64_t u_now_ms)
+{
+    if (!set.b_on) {
+        return 0;
+    }
+    return (set.u_due > u_now_ms) ? set.u_due - u_now_ms : 1;
+}
+
 void process_set_timer(int i_pid, uint64_t u_value_ms, uint64_t u_every_ms,
                        uint64_t u_now_ms, uint64_t *p_old_value,
                        uint64_t *p_old_every)
 {
-    uint64_t u_flags = spin_lock_irq(&process_lock);
-    struct process *p = slot_for(i_pid);
-    uint64_t u_left = 0;
-    uint64_t u_every = 0;
-
+    struct timer_setting was = { 0 };
+    uint64_t u_was_every = 0;
+    uint64_t u_flags = spin_lock_irq(&s_alarm_lock);
+    struct process *p = live_slot(i_pid);
     if (p != NULL) {
-        if (p->alarm_at > u_now_ms) {
-            u_left = p->alarm_at - u_now_ms;
-        }
-        u_every = p->u_alarm_every;
-        p->alarm_at = (u_value_ms == 0) ? 0 : u_now_ms + u_value_ms;
+        u_was_every = p->u_alarm_every;
+        p->u_alarm_due = u_now_ms + u_value_ms;
         p->u_alarm_every = (u_value_ms == 0) ? 0 : u_every_ms;
+        was = (u_value_ms == 0) ? timer_stop(&p->alarm)
+                                : timer_set(&p->alarm, p->u_alarm_due);
     }
-    spin_unlock_irq(&process_lock, u_flags);
+    spin_unlock_irq(&s_alarm_lock, u_flags);
     if (p_old_value != NULL) {
-        *p_old_value = u_left;
+        *p_old_value = left_of(was, u_now_ms);
     }
     if (p_old_every != NULL) {
-        *p_old_every = u_every;
+        *p_old_every = u_was_every;
     }
 }
-void process_check_alarms(uint64_t now_ms)
+
+void process_get_timer(int i_pid, uint64_t u_now_ms, uint64_t *p_left,
+                       uint64_t *p_every)
 {
-    /*
-     * the pids are collected under the lock and signalled without it,
-     * because raising one wakes a thread and taking the scheduler's
-     * lock inside this one is an ordering nothing else here uses
-     */
-    int due[MAX_PROCESSES];
-    size_t n = 0;
-
-    uint64_t flags = spin_lock_irq(&process_lock);
-    for (size_t i = 0; i < MAX_PROCESSES; i++) {
-        struct process *p = &table[i];
-        if (p->pid != 0 && !p->exited && p->alarm_at != 0
-            && now_ms >= p->alarm_at) {
-            p->alarm_at = (p->u_alarm_every != 0)
-                          ? now_ms + p->u_alarm_every : 0;
-            due[n++] = p->pid;
-        }
+    struct timer_setting set = { 0 };
+    uint64_t u_every = 0;
+    uint64_t u_flags = spin_lock_irq(&s_alarm_lock);
+    struct process *p = live_slot(i_pid);
+    if (p != NULL) {
+        set = timer_read(&p->alarm);
+        u_every = p->u_alarm_every;
     }
-    spin_unlock_irq(&process_lock, flags);
+    spin_unlock_irq(&s_alarm_lock, u_flags);
+    *p_left = left_of(set, u_now_ms);
+    *p_every = u_every;
+}
 
-    for (size_t i = 0; i < n; i++) {
-        process_signal(due[i], SIGALRM);
+/*
+ * a SIGALRM taken: a repeating alarm that has gone off is set again, for
+ * the first of its times after now counted from when it was due. that is
+ * where a program finds it set again, and one whose signal nobody takes
+ * is not going off meanwhile. one on again, set by the program since,
+ * is left as it is
+ */
+static void alarm_taken(int i_pid)
+{
+    uint64_t u_flags = spin_lock_irq(&s_alarm_lock);
+    struct process *p = live_slot(i_pid);
+    if (p != NULL && p->u_alarm_every != 0 && !timer_read(&p->alarm).b_on) {
+        timer_forward(&p->u_alarm_due, p->u_alarm_every, pit_uptime_ms());
+        timer_set(&p->alarm, p->u_alarm_due);
     }
+    spin_unlock_irq(&s_alarm_lock, u_flags);
 }
 
 

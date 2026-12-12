@@ -255,14 +255,15 @@ SELFTEST_ROOT := busybox/testsuite fs/blockdev fs/fatorphan fs/fatsweep \
 
 # the tests written to say the same on any kernel with the interface
 # this one has: threads, futexes, posix_spawn, what a process has had of
-# the cpus, a process's own directory in /proc and what /proc says of the
-# machine, asked through a libc that has never heard of this kernel.
+# the cpus, the interval timer, a process's own directory in /proc and
+# what /proc says of the machine, asked through a libc that has never
+# heard of this kernel.
 # the host target of make kselftest runs them as programs on the machine
 # the build is on as well, and each saying ok there is the check that
 # what they ask is answered the same on both
 SELFTEST_BOTH := fs/procself fs/procstat fs/ps fs/rename mm/meminfo mm/shared \
-                 sched/futex sched/pthread sched/robust sched/script \
-                 sched/spawn sched/usage
+                 sched/futex sched/itimer sched/pthread sched/robust \
+                 sched/script sched/spawn sched/usage
 
 # the image's /init: asks which tests to run, runs each as a guest and
 # powers the machine off. built the way a test is, since it is a program
@@ -469,7 +470,7 @@ TEST_BINS := $(T)/kprintf $(T)/mm $(T)/buddy $(T)/slab \
              $(T)/mouse $(T)/init $(T)/mkfs \
              $(T)/net \
              $(T)/tcp \
-             $(T)/signal $(T)/futex $(T)/ansi \
+             $(T)/signal $(T)/futex $(T)/timer $(T)/ansi \
              $(T)/termios $(T)/string \
              $(T)/epoch $(T)/pressure $(T)/hash $(T)/chacha20 \
              $(T)/loadavg \
@@ -506,7 +507,7 @@ $(T)/ksyms:    tests/test_ksyms.c    lib/ksyms.c
 $(T)/rtc:      tests/test_rtc.c      drivers/rtc.c lib/epoch.c \
                sched/spinlock.c
 $(T)/process:  tests/test_process.c  sched/spinlock.c \
-               fs/path.c sched/process.c sched/signal.c \
+               fs/path.c sched/process.c sched/signal.c sched/timer.c \
                lib/string.c
 $(T)/pci:      tests/test_pci.c      drivers/pci.c \
                lib/string.c
@@ -517,7 +518,7 @@ $(T)/pvh:      tests/test_pvh.c      arch/x86_64/pvh.c arch/x86_64/acpi.c \
 $(T)/tty:      tests/test_tty.c      sched/spinlock.c \
                drivers/tty.c drivers/termios.c drivers/pty.c fs/pipe.c \
                arch/x86_64/uaccess.c sched/process.c sched/signal.c \
-               lib/string.c
+               sched/timer.c lib/string.c
 $(T)/elf:      tests/test_elf.c      fs/elf.c \
                lib/string.c
 $(T)/ramdisk:  tests/test_ramdisk.c  fs/ramdisk.c fs/ramfs.c \
@@ -656,6 +657,9 @@ $(T)/signal:   tests/test_signal.c   sched/signal.c \
 # sleeping is the scheduler's, and is stood in for by the suite
 $(T)/futex:    tests/test_futex.c    sched/futex.c sched/spinlock.c \
                arch/x86_64/uaccess.c lib/string.c
+# the order timers go off in, and how often one that repeats does: the
+# list alone, fed the time by the suite rather than by a tick
+$(T)/timer:    tests/test_timer.c    sched/timer.c sched/spinlock.c
 # the escape sequences a program written for a real terminal sends. a
 # pure state machine, and fed one byte at a time by the suite because
 # that is what a program writing \033 and [2J separately produces
