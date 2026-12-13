@@ -111,6 +111,13 @@ and the reader does not wait for something that already happened. a
 thread in no wait keeps nothing, so a wake that came before its wait
 began, its start from parked among them, never cuts that wait short.
 
+a wait that may have no queue and no time limit, which only a signal
+ends, is begun by hand with ``wait_begin()``, before the caller looks for
+a signal: begun only by the sleep, a signal raised between that look and
+the sleep would wake a thread in no wait, which keeps nothing, and the
+sleep would never end. a poll asked about no descriptors at all, and
+with no time limit, is that wait.
+
 timers
 ------
 
@@ -832,6 +839,10 @@ ready, goes to sleep, or stops existing.
 ``struct waitq { struct wait_entry *p_head; };``
     a place for threads to wait for something that isnt a clock: the
     entries they wait on it by.
+
+``void wait_begin(void);``
+    a wait begun with no queue and no time limit yet: a wake from now on
+    is kept.
 
 ``void wait_add(struct waitq *q, struct wait_entry *p_entry);``
     the caller on one more queue, by an entry that stays its own until its
