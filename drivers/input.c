@@ -146,6 +146,11 @@ void input_flush(unsigned u_console)
     spin_unlock_irq(&input_lock, u_flags);
 }
 
+struct waitq *input_queue(unsigned u_console)
+{
+    return &ring_of(u_console)->waiters;
+}
+
 bool input_wait(unsigned u_console)
 {
     struct ring *r = ring_of(u_console);

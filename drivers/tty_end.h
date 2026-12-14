@@ -14,6 +14,7 @@
 
 #include <velvet/spinlock.h>
 #include <velvet/termios.h>
+#include <velvet/thread.h>      /* for struct waitq */
 
 /* the most one terminal holds, typed and not yet read */
 #define TTY_BUF 4096
@@ -23,6 +24,7 @@
 
 struct tty;
 struct file;
+struct poll_table;
 
 /*
  * every terminal is kept under this one lock, and so is whatever an end
@@ -34,8 +36,8 @@ extern struct spinlock g_tty_lock;
  * what a terminal sits between: where what is typed at it comes from,
  * and where what it shows goes. the discipline in the middle is the same
  * for every terminal, and these are all that make one a console's or a
- * pty's. all but wait, wait_room and detach are called with the lock
- * held, and one left NULL is a thing the end does not do
+ * pty's. all but wait, wait_room, poll and detach are called with the
+ * lock held, and one left NULL is a thing the end does not do
  */
 struct tty_end {
     /* the next byte typed and not yet taken, or -1 for none */
@@ -53,6 +55,12 @@ struct tty_end {
     size_t (*room)(struct tty *t);
     /* and sleep until it may take more: false for a signal */
     bool (*wait_room)(struct tty *t);
+    /*
+     * a poll of the terminal, put by poll_wait on the queues a byte
+     * typed and room for more to be shown come by. every end has one
+     */
+    void (*poll)(struct tty *t, struct file *p_file,
+                 struct poll_table *p_table);
     /* how big the far side says the terminal is */
     void (*size)(struct tty *t, struct winsize *p_size);
     /* a size for it, which is the far side's to say: whether that changed */
@@ -73,6 +81,12 @@ struct tty {
     int i_pgrp;                 /* the group in front */
     int i_session;              /* the session it is the terminal of */
     bool b_hung;                /* the far side is gone, and will not be back */
+
+    /*
+     * woken when its modes change or it is hung up, which change what
+     * a poll of it answers with nothing typed or shown
+     */
+    struct waitq changed;
 
     /*
      * what has been typed, through the discipline: first the sz_ready

@@ -55,4 +55,7 @@ void input_flush(unsigned u_console);
  */
 bool input_wait(unsigned u_console);
 
+/* the queue a byte typed at a console wakes, which a poll of it waits on */
+struct waitq *input_queue(unsigned u_console);
+
 #endif
