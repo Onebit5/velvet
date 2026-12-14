@@ -659,8 +659,9 @@ static bool readable(const struct tty *t)
 }
 
 /* and one whose far side is gone is everything at once, since nothing waits */
-static uint32_t tty_poll(struct file *p_file)
+static uint32_t tty_poll(struct file *p_file, struct poll_table *p_table)
 {
+    (void)p_table;
     struct tty *t = p_file->p_private;
     tty_drain(t);
     uint64_t u_flags = spin_lock_irq(&g_tty_lock);

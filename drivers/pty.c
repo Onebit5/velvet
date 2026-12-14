@@ -300,8 +300,10 @@ static int64_t master_write(struct file *p_file, const void *p_buf,
     return (int64_t)sz_done;
 }
 
-static uint32_t master_poll(struct file *p_file)
+static uint32_t master_poll(struct file *p_file,
+                            struct poll_table *p_table)
 {
+    (void)p_table;
     struct pty *p = p_file->p_private;
     tty_drain(&p->tty);
     uint64_t u_flags = spin_lock_irq(&g_tty_lock);

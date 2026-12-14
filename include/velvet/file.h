@@ -34,6 +34,7 @@ enum file_type {
 };
 
 struct file;
+struct poll_table;
 
 /*
  * what can be done to an open file, filled in by whoever opens one. each
@@ -48,8 +49,12 @@ struct file_operations {
     int64_t (*seek)(struct file *p_file, int64_t i_offset, int i_whence);
     /* the last descriptor on it, in any process, has closed */
     void (*release)(struct file *p_file);
-    /* what a read or a write would do without waiting: POLLIN and the rest */
-    uint32_t (*poll)(struct file *p_file);
+    /*
+     * what a read or a write would do without waiting: POLLIN and the
+     * rest. with a table, the caller is put on every queue whose waking
+     * may change that answer, by poll_wait, before the answer is made
+     */
+    uint32_t (*poll)(struct file *p_file, struct poll_table *p_table);
     /* a request only this kind of file understands, u_arg as ring 3's */
     int64_t (*ioctl)(struct file *p_file, uint32_t u_cmd, uint64_t u_arg);
     /*

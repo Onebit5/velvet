@@ -10,6 +10,7 @@
 #include <velvet/string.h>
 #include <velvet/process.h>
 #include <velvet/file.h>
+#include <velvet/poll.h>
 #include <velvet/sched.h>
 #include <velvet/thread.h>
 #include <velvet/vfs.h>
@@ -268,11 +269,15 @@ static int64_t end_write(struct file *p_file, const void *p_buf,
 /*
  * readable with bytes in it, or with every writer gone, when the read
  * would be the end; writable with room, and an error when no reader is
- * left to take what is written
+ * left to take what is written. a poll waits for the one on the queue
+ * a writer wakes as it writes or goes, and for the other on the one a
+ * reader wakes
  */
-static uint32_t end_poll_read(struct file *p_file)
+static uint32_t end_poll_read(struct file *p_file,
+                              struct poll_table *p_table)
 {
     struct pipe *p = p_file->p_private;
+    poll_wait(p_file, &p->readable, p_table);
     uint64_t u_flags = spin_lock_irq(&p->lock);
     uint32_t u_mask = (p->count > 0 ? POLLIN : 0)
                       | (p->writers == 0 ? POLLHUP : 0);
@@ -280,9 +285,11 @@ static uint32_t end_poll_read(struct file *p_file)
     return u_mask;
 }
 
-static uint32_t end_poll_write(struct file *p_file)
+static uint32_t end_poll_write(struct file *p_file,
+                               struct poll_table *p_table)
 {
     struct pipe *p = p_file->p_private;
+    poll_wait(p_file, &p->writable, p_table);
     uint64_t u_flags = spin_lock_irq(&p->lock);
     uint32_t u_mask = (p->count < PIPE_BUF ? POLLOUT : 0)
                       | (p->readers == 0 ? POLLERR : 0);
@@ -313,9 +320,10 @@ static const struct file_operations write_end_ops = {
 };
 
 /* an end open for both, which only an open through /proc makes */
-static uint32_t end_poll_both(struct file *p_file)
+static uint32_t end_poll_both(struct file *p_file,
+                              struct poll_table *p_table)
 {
-    return end_poll_read(p_file) | end_poll_write(p_file);
+    return end_poll_read(p_file, p_table) | end_poll_write(p_file, p_table);
 }
 
 static void end_release_both(struct file *p_file)
@@ -498,10 +506,12 @@ static void fifo_release(struct file *p_file)
 }
 
 /* a fifo open for both is a readable end and a writable one at once */
-static uint32_t fifo_poll(struct file *p_file)
+static uint32_t fifo_poll(struct file *p_file, struct poll_table *p_table)
 {
-    return ((p_file->u_mode & FILE_READ) ? end_poll_read(p_file) : 0)
-           | ((p_file->u_mode & FILE_WRITE) ? end_poll_write(p_file) : 0);
+    bool b_read = (p_file->u_mode & FILE_READ) != 0;
+    bool b_write = (p_file->u_mode & FILE_WRITE) != 0;
+    return (b_read ? end_poll_read(p_file, p_table) : 0)
+           | (b_write ? end_poll_write(p_file, p_table) : 0);
 }
 
 static const struct file_operations fifo_ops = {

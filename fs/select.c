@@ -12,6 +12,7 @@
 #include <velvet/signal.h>
 #include <velvet/sched.h>
 #include <velvet/pit.h>
+#include <velvet/poll.h>
 #include <velvet/kmalloc.h>
 #include <velvet/string.h>
 #include <asm/uaccess.h>
@@ -19,21 +20,121 @@
 #include <uapi/velvet/time.h>
 
 /*
- * the wait is a look at every file, then a tick's sleep, and again, until
- * one is ready, the time is up, or a signal comes. a file says what it is
- * ready for through its poll, and one without a poll is a file on a disk,
- * which never makes anybody wait
+ * the wait is a look at every file, the caller put on the queues of each
+ * one not ready as it is looked at, and asleep until one of them is
+ * woken, the time is up or a signal comes; then off them all, and again.
+ * a file that has no queues to name is looked at again every SLICE_MS.
+ * a file says what it is ready for through its poll, and one without a
+ * poll is a file on a disk, which never makes anybody wait
  */
 #define SLICE_MS 10
 
-static uint32_t ready_for(int i_fd)
+/*
+ * an entry on one of the queues a poll waits on, and the file whose
+ * queue it is, held for as long as the entry is on it
+ */
+struct poll_entry {
+    struct wait_entry entry;
+    struct file *p_file;
+};
+
+#define POLL_CHUNK 16
+
+struct poll_chunk {
+    struct poll_chunk *p_next;
+    struct poll_entry arr_entries[POLL_CHUNK];
+};
+
+/*
+ * the entries of one poll, a chunk of them in the table, on the caller's
+ * stack, which is enough for most, and more chained on as they are
+ * needed, kept from one look to the next
+ */
+struct poll_table {
+    struct poll_chunk first;
+    struct poll_chunk *p_at;    /* the chunk the next entry comes from */
+    size_t sz_used;             /* and how many of it are taken */
+    int64_t i_error;            /* -ENOMEM for an entry there was none for */
+};
+
+static void table_init(struct poll_table *p_table)
+{
+    p_table->first.p_next = NULL;
+    p_table->p_at = &p_table->first;
+    p_table->sz_used = 0;
+    p_table->i_error = 0;
+}
+
+void poll_wait(struct file *p_file, struct waitq *q,
+               struct poll_table *p_table)
+{
+    if (p_table == NULL) {
+        return;
+    }
+    if (p_table->sz_used == POLL_CHUNK) {
+        struct poll_chunk *p_next = p_table->p_at->p_next;
+        if (p_next == NULL) {
+            p_next = kmalloc(sizeof *p_next);
+            if (p_next == NULL) {
+                p_table->i_error = -ENOMEM;
+                return;
+            }
+            p_next->p_next = NULL;
+            p_table->p_at->p_next = p_next;
+        }
+        p_table->p_at = p_next;
+        p_table->sz_used = 0;
+    }
+    struct poll_entry *p_entry = &p_table->p_at->arr_entries[p_table->sz_used];
+    p_table->sz_used++;
+    file_get(p_file);
+    p_entry->p_file = p_file;
+    wait_add(q, &p_entry->entry);
+}
+
+/*
+ * the wait over: the caller off every queue, and then the files let go
+ * of, the last of which may be released, which takes no lock it is still
+ * on a queue of. the entries are free for the next look
+ */
+static void table_empty(struct poll_table *p_table)
+{
+    wait_end();
+    for (struct poll_chunk *p_chunk = &p_table->first;; ) {
+        bool b_last = p_chunk == p_table->p_at;
+        size_t sz_taken = b_last ? p_table->sz_used : POLL_CHUNK;
+        for (size_t sz_at = 0; sz_at < sz_taken; sz_at++) {
+            file_put(p_chunk->arr_entries[sz_at].p_file);
+        }
+        if (b_last) {
+            break;
+        }
+        p_chunk = p_chunk->p_next;
+    }
+    p_table->p_at = &p_table->first;
+    p_table->sz_used = 0;
+}
+
+static void table_free(struct poll_table *p_table)
+{
+    table_empty(p_table);
+    struct poll_chunk *p_chunk = p_table->first.p_next;
+    while (p_chunk != NULL) {
+        struct poll_chunk *p_next = p_chunk->p_next;
+        kfree(p_chunk);
+        p_chunk = p_next;
+    }
+}
+
+static uint32_t ready_for(int i_fd, struct poll_table *p_table)
 {
     struct file *p_file = process_fd_file(current_pid(), i_fd);
     if (p_file == NULL) {
         return POLLNVAL;
     }
     uint32_t u_mask = (p_file->p_ops->poll != NULL)
-                      ? p_file->p_ops->poll(p_file) : (POLLIN | POLLOUT);
+                      ? p_file->p_ops->poll(p_file, p_table)
+                      : (POLLIN | POLLOUT);
     file_put(p_file);
     return u_mask;
 }
@@ -99,7 +200,17 @@ static void done_waiting(int64_t i_result)
 static int64_t until_ready(struct pollfd *p_fds, uint64_t u_count,
                            uint64_t u_deadline, uint32_t u_also)
 {
+    struct poll_table table;
+    int64_t i_result;
+    table_init(&table);
     for (;;) {
+        /*
+         * begun before the first file is looked at, so a wake from any
+         * of them, or a signal, from here on ends the sleep below, and
+         * there is no gap between a look and the sleep to lose one in.
+         * once one file is ready the rest are only asked
+         */
+        wait_begin();
         int64_t i_ready = 0;
         for (uint64_t u_at = 0; u_at < u_count; u_at++) {
             p_fds[u_at].revents = 0;
@@ -107,25 +218,29 @@ static int64_t until_ready(struct pollfd *p_fds, uint64_t u_count,
                 continue;
             }
             uint32_t u_want = (uint16_t)p_fds[u_at].events | u_also;
-            p_fds[u_at].revents = (int16_t)(ready_for(p_fds[u_at].fd)
-                                            & u_want);
+            uint32_t u_mask = ready_for(p_fds[u_at].fd,
+                                        (i_ready == 0) ? &table : NULL);
+            p_fds[u_at].revents = (int16_t)(u_mask & u_want);
             if (p_fds[u_at].revents != 0) {
                 i_ready++;
             }
         }
-        if (i_ready > 0) {
-            return i_ready;
-        }
         uint64_t u_now = pit_uptime_ms();
-        if (u_now >= u_deadline) {
-            return 0;
+        i_result = (i_ready > 0) ? i_ready : table.i_error;
+        if (i_result == 0 && u_now < u_deadline
+            && process_interrupt_pending(current_tid())) {
+            i_result = -ERESTARTNOHAND;
         }
-        if (process_interrupt_pending(current_tid())) {
-            return -ERESTARTNOHAND;
+        if (i_result != 0 || u_now >= u_deadline) {
+            break;
         }
         uint64_t u_left = u_deadline - u_now;
-        sleep_ms(u_left < SLICE_MS ? u_left : SLICE_MS);
+        wait_timeout(u_left < SLICE_MS ? u_left : SLICE_MS);
+        wait_sleep();
+        table_empty(&table);
     }
+    table_free(&table);
+    return i_result;
 }
 
 /* what poll hears of however it asked */

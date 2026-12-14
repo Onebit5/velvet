@@ -507,6 +507,36 @@ a count or minus an errno.
     whether a file's pages can be read into a program's memory: one kept
     on a filesystem, not a device, a pipe, or a file in /proc
 
+waiting on files
+----------------
+
+poll and select wait on several files at once, and a file says what it
+is ready for through its ``poll``: ``POLLIN`` for a read that would not
+wait, ``POLLOUT`` for a write, and an error or a hangup. a file with no
+``poll`` is one on a disk, ready for both, always.
+
+a ``poll`` is handed a table by a caller that will sleep if nothing is
+ready, and NULL by one that only asks. with a table, it calls
+``poll_wait()`` for every queue whose waking may change its answer, the
+one a writer wakes for a pipe's reading end, before it looks at what the
+answer is. so a byte written between the look and the sleep has already
+found the caller on the queue, and the sleep after the look does not
+happen. the table holds the file for as long as the caller is on one of
+its queues, so a pipe closed by another thread meanwhile is still there
+when the caller comes off its queue.
+
+``void poll_wait(p_file, q, p_table)``
+    the caller of a file's ``poll`` on q, until its wait ends. nothing
+    with no table
+
+every look begins the wait, puts the caller on the queues of each file
+it looks at until one is ready, and sleeps until one is woken, the time
+is up or a signal comes, or for 10 ms, for the files that name no queue
+yet; then the caller comes off them all, lets the files go, and looks
+again. a queue's waking takes its waiters off it, so
+every look is on every queue afresh. select is a poll of every
+descriptor in its sets, asked for what each set wants of it.
+
 pipes and redirection
 ---------------------
 

@@ -350,8 +350,9 @@ static bool connected(int i_state)
     return i_state == TCP_ESTABLISHED || i_state == TCP_CLOSE_WAIT;
 }
 
-static uint32_t sock_poll(struct file *p_file)
+static uint32_t sock_poll(struct file *p_file, struct poll_table *p_table)
 {
+    (void)p_table;
     struct sock *p_sock = p_file->p_private;
     if (p_sock->i_type == SOCK_DGRAM) {
         bool b_in = p_sock->i_handle >= 0

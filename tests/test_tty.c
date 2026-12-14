@@ -186,6 +186,20 @@ void waitq_wake_all(struct waitq *p_q)
     (void)p_q;
 }
 
+/* a poll's table, here the queues it was put on, for the suite to look at */
+struct poll_table {
+    struct waitq *arr_queues[4];
+    int i_count;
+};
+void poll_wait(struct file *p_file, struct waitq *q,
+               struct poll_table *p_table)
+{
+    (void)p_file;
+    if (p_table != NULL && p_table->i_count < 4) {
+        p_table->arr_queues[p_table->i_count++] = q;
+    }
+}
+
 /* a descriptor is a number handed out in order, the file kept for the test */
 static struct file *s_p_installed;
 int64_t install_fd(struct file *p_file, bool b_cloexec)
@@ -648,7 +662,7 @@ int main(void)
     /* the slave closed, and the master closed */
     file_put(p_slave);
     CHECK(rd(p_master, arr_buf, sizeof arr_buf) == -EIO
-          && (p_master->p_ops->poll(p_master) & POLLHUP),
+          && (p_master->p_ops->poll(p_master, NULL) & POLLHUP),
           "with every slave closed the master reads EIO");
     p_slave = pty_open_slave(0, FILE_READ | FILE_WRITE);
     p_slave->p_ops->open(p_slave, O_RDWR | O_NOCTTY);
@@ -670,7 +684,7 @@ int main(void)
     struct termios hung;
     CHECK(rd(p_slave, arr_buf, sizeof arr_buf) == 0
           && p_slave->p_ops->write(p_slave, "z", 1) == -EIO
-          && (p_slave->p_ops->poll(p_slave) & POLLHUP)
+          && (p_slave->p_ops->poll(p_slave, NULL) & POLLHUP)
           && ctl(p_slave, TCGETS, &hung) == -EIO,
           "and hangs the slave up: the end to read, EIO for anything else");
     be(i_sh, 0);
