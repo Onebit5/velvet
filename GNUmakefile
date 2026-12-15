@@ -251,19 +251,21 @@ SELFTEST_BINS := $(addprefix $(BINDIR)/selftests/,$(SELFTESTS))
 # root may run it, which is how /init knows to run it as root rather than
 # as its guest; every other test anyone may run
 SELFTEST_ROOT := busybox/testsuite fs/blockdev fs/fatorphan fs/fatsweep \
-                 fs/fsck fs/mknod fs/mount fs/opens fs/root net/dhcp
+                 fs/fsck fs/mknod fs/mount fs/opens fs/root net/dhcp \
+                 net/woken
 
 # the tests written to say the same on any kernel with the interface
 # this one has: threads, futexes, posix_spawn, what a process has had of
-# the cpus, the interval timer, a process's own directory in /proc and
-# what /proc says of the machine, asked through a libc that has never
-# heard of this kernel.
+# the cpus, the interval timer, poll woken by what it waits for, a
+# process's own directory in /proc and what /proc says of the machine,
+# asked through a libc that has never heard of this kernel.
 # the host target of make kselftest runs them as programs on the machine
 # the build is on as well, and each saying ok there is the check that
 # what they ask is answered the same on both
-SELFTEST_BOTH := fs/procself fs/procstat fs/ps fs/rename mm/meminfo mm/shared \
-                 sched/futex sched/itimer sched/pthread sched/robust \
-                 sched/script sched/spawn sched/usage
+SELFTEST_BOTH := fs/procself fs/procstat fs/ps fs/rename fs/woken \
+                 mm/meminfo mm/shared sched/futex sched/itimer \
+                 sched/pthread sched/robust sched/script sched/spawn \
+                 sched/usage
 
 # the image's /init: asks which tests to run, runs each as a guest and
 # powers the machine off. built the way a test is, since it is a program
