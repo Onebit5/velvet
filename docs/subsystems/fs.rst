@@ -531,9 +531,8 @@ when the caller comes off its queue.
 
 every look begins the wait, puts the caller on the queues of each file
 it looks at until one is ready, and sleeps until one is woken, the time
-is up or a signal comes, or for 10 ms, for the files that name no queue
-yet; then the caller comes off them all, lets the files go, and looks
-again. a queue's waking takes its waiters off it, so
+is up or a signal comes; then the caller comes off them all, lets the
+files go, and looks again. a queue's waking takes its waiters off it, so
 every look is on every queue afresh. select is a poll of every
 descriptor in its sets, asked for what each set wants of it.
 

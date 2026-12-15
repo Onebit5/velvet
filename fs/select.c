@@ -23,11 +23,9 @@
  * the wait is a look at every file, the caller put on the queues of each
  * one not ready as it is looked at, and asleep until one of them is
  * woken, the time is up or a signal comes; then off them all, and again.
- * a file that has no queues to name is looked at again every SLICE_MS.
  * a file says what it is ready for through its poll, and one without a
  * poll is a file on a disk, which never makes anybody wait
  */
-#define SLICE_MS 10
 
 /*
  * an entry on one of the queues a poll waits on, and the file whose
@@ -234,8 +232,9 @@ static int64_t until_ready(struct pollfd *p_fds, uint64_t u_count,
         if (i_result != 0 || u_now >= u_deadline) {
             break;
         }
-        uint64_t u_left = u_deadline - u_now;
-        wait_timeout(u_left < SLICE_MS ? u_left : SLICE_MS);
+        if (u_deadline != UINT64_MAX) {
+            wait_timeout(u_deadline - u_now);
+        }
         wait_sleep();
         table_empty(&table);
     }
