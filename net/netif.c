@@ -170,6 +170,58 @@ bool net_arp_request(ipv4 who)
 static struct tcp_conn conns[TCP_CONN_MAX];
 static uint16_t next_port = 40000;
 
+/*
+ * the queues of the connections, and of the datagram and ping sockets
+ * further down, kept beside their tables rather than in them: a slot is
+ * cleared whole when it is used again, and a queue must never be cleared
+ * with somebody on it. one waiting on a slot that has since become
+ * another's is woken for nothing, and looks again
+ */
+static struct waitq s_arr_conn_queues[TCP_CONN_MAX];
+static struct waitq s_arr_socket_queues[SOCKET_MAX];
+static struct waitq s_arr_ping_queues[SOCKET_MAX];
+
+struct waitq *net_queue(int i_handle)
+{
+    if (i_handle >= TCP_HANDLE_BASE) {
+        int i_at = i_handle - TCP_HANDLE_BASE;
+        return (i_at < TCP_CONN_MAX) ? &s_arr_conn_queues[i_at] : NULL;
+    }
+    if (i_handle >= PING_HANDLE_BASE) {
+        int i_at = i_handle - PING_HANDLE_BASE;
+        return (i_at < SOCKET_MAX) ? &s_arr_ping_queues[i_at] : NULL;
+    }
+    return (i_handle >= 0 && i_handle < SOCKET_MAX)
+           ? &s_arr_socket_queues[i_handle] : NULL;
+}
+
+/*
+ * what a waiter on a connection looks at: its state, why it ended, the
+ * bytes come in and the room to write more. a segment or a tick that
+ * moves none of it wakes nobody
+ */
+struct seen {
+    enum tcp_state e_state;
+    int i_errno;
+    size_t sz_in;
+    size_t sz_room;
+};
+
+static struct seen seen_of(const struct tcp_conn *c)
+{
+    return (struct seen){ c->state, c->i_errno, tcp_readable(c),
+                          tcp_writable(c) };
+}
+
+static void wake_if_moved(const struct tcp_conn *c, struct seen was)
+{
+    struct seen now = seen_of(c);
+    if (now.e_state != was.e_state || now.i_errno != was.i_errno
+        || now.sz_in != was.sz_in || now.sz_room != was.sz_room) {
+        waitq_wake_all(&s_arr_conn_queues[c - conns]);
+    }
+}
+
 /* one buffer for building segments, on the poll thread */
 static uint8_t tcp_out[TCP_HEADER_MIN + TCP_MSS];
 
@@ -236,7 +288,9 @@ static void got_tcp(ipv4 from, ipv4 to, const uint8_t *p, size_t len)
          */
         c->remote = from;
     }
+    struct seen was = seen_of(c);
     tcp_input(c, &seg, p + seg.payload_at, pit_uptime_ms());
+    wake_if_moved(c, was);
 }
 
 /* give every connection its chance to speak. */
@@ -249,6 +303,7 @@ static void tcp_run(void)
         if (c->state == TCP_CLOSED) {
             continue;
         }
+        struct seen was = seen_of(c);
         for (int guard = 0; guard < 16; guard++) {
             size_t n = tcp_tick(c, now, tcp_out, sizeof tcp_out);
             if (n == 0) {
@@ -259,6 +314,7 @@ static void tcp_run(void)
                 break;
             }
         }
+        wake_if_moved(c, was);
     }
 }
 
@@ -400,7 +456,9 @@ bool net_tcp_shut(int owner, int handle)
         return false;
     }
     uint64_t flags = spin_lock_irq(&net_lock);
+    struct seen was = seen_of(c);
     tcp_close(c);
+    wake_if_moved(c, was);
     spin_unlock_irq(&net_lock, flags);
     return true;
 }
@@ -683,8 +741,11 @@ static void got_icmp(const struct ip_header *ih, const uint8_t *p, size_t len)
      */
     if (e.type == ICMP_ECHO_REPLY) {
         uint64_t u_flags = spin_lock_irq(&net_lock);
-        socket_deliver(&pings, e.id, ih->from, 0, p, len);
+        int i_to = socket_deliver(&pings, e.id, ih->from, 0, p, len);
         spin_unlock_irq(&net_lock, u_flags);
+        if (i_to >= 0) {
+            waitq_wake_all(&s_arr_ping_queues[i_to]);
+        }
         return;
     }
     if (e.type != ICMP_ECHO_REQUEST) {
@@ -741,9 +802,13 @@ static void got_ip(const uint8_t *p, size_t len)
         }
         /* and now there is somewhere for it to go. */
         uint64_t flags = spin_lock_irq(&net_lock);
-        socket_deliver(&sockets, uh.to_port, ih.from, uh.from_port,
-                       payload + uh.payload_at, uh.payload_len);
+        int i_to = socket_deliver(&sockets, uh.to_port, ih.from,
+                                  uh.from_port, payload + uh.payload_at,
+                                  uh.payload_len);
         spin_unlock_irq(&net_lock, flags);
+        if (i_to >= 0) {
+            waitq_wake_all(&s_arr_socket_queues[i_to]);
+        }
     }
 }
 
