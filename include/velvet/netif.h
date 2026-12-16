@@ -99,6 +99,15 @@ int64_t net_socket_take(int owner, int handle, ipv4 *from,
 /* how many datagrams are waiting on a socket */
 size_t net_socket_pending(int i_owner, int i_handle);
 
+/*
+ * the queue woken whenever what a read, a write or a poll of a handle
+ * would find may have changed: a datagram in, or a connection's bytes,
+ * room, state or end. for any handle the stack gave out, whoever has it
+ * now
+ */
+struct waitq;
+struct waitq *net_queue(int i_handle);
+
 /* handles are offset by TCP_HANDLE_BASE so that one number space serves both kinds. */
 #define TCP_HANDLE_BASE 64
 

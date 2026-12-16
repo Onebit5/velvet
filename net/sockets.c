@@ -12,6 +12,7 @@
 #include <velvet/netif.h>
 #include <velvet/socket.h>
 #include <velvet/pit.h>
+#include <velvet/poll.h>
 #include <velvet/process.h>
 #include <velvet/sched.h>
 #include <velvet/string.h>
@@ -52,6 +53,13 @@ struct sock {
     uint16_t u_peer_port;
     uint64_t u_rcvtimeo_ms;     /* 0 for none */
     uint64_t u_sndtimeo_ms;
+
+    /*
+     * woken when it takes a handle or changes it, which a poll waiting on
+     * the old one's queue, or with none on no queue at all, would not
+     * hear of
+     */
+    struct waitq rehandled;
 };
 
 static int s_i_next_owner = 1 << 20;
@@ -103,6 +111,13 @@ static int64_t wait_more(const struct file *p_file, int i_flags,
     uint64_t u_left = u_deadline - u_now;
     sleep_ms(u_left < SLICE_MS ? u_left : SLICE_MS);
     return 0;
+}
+
+/* the stack's handle for a socket from now on, and a poll told to look */
+static void take_handle(struct sock *p_sock, int i_handle)
+{
+    p_sock->i_handle = i_handle;
+    waitq_wake_all(&p_sock->rehandled);
 }
 
 static uint64_t deadline_after(uint64_t u_ms)
@@ -179,15 +194,15 @@ static int64_t bind_port(struct sock *p_sock, uint16_t u_port)
         if (i_handle < 0) {
             return -EADDRINUSE;
         }
-        p_sock->i_handle = i_handle;
         p_sock->u_port = u_port;
+        take_handle(p_sock, i_handle);
         return 0;
     }
     for (uint32_t u_try = EPHEMERAL_FIRST; u_try <= EPHEMERAL_LAST; u_try++) {
         int i_handle = open_port(p_sock, (uint16_t)u_try);
         if (i_handle >= 0) {
-            p_sock->i_handle = i_handle;
             p_sock->u_port = (uint16_t)u_try;
+            take_handle(p_sock, i_handle);
             return 0;
         }
     }
@@ -350,9 +365,17 @@ static bool connected(int i_state)
     return i_state == TCP_ESTABLISHED || i_state == TCP_CLOSE_WAIT;
 }
 
-static uint32_t sock_poll(struct file *p_file)
+/*
+ * a poll waits on the queue of the stack's handle, and on the socket's
+ * own for a handle it takes or changes meanwhile
+ */
+static uint32_t sock_poll(struct file *p_file, struct poll_table *p_table)
 {
     struct sock *p_sock = p_file->p_private;
+    poll_wait(p_file, &p_sock->rehandled, p_table);
+    if (p_sock->i_handle >= 0) {
+        poll_wait(p_file, net_queue(p_sock->i_handle), p_table);
+    }
     if (p_sock->i_type == SOCK_DGRAM) {
         bool b_in = p_sock->i_handle >= 0
                     && net_socket_pending(p_sock->i_owner,
@@ -532,8 +555,8 @@ int64_t sys_listen(int i_fd, int i_backlog)
         if (i_handle < 0) {
             i_why = -EADDRINUSE;
         } else {
-            p_sock->i_handle = i_handle;
             p_sock->b_listening = true;
+            take_handle(p_sock, i_handle);
         }
     }
     file_put(p_file);
@@ -566,7 +589,8 @@ int64_t sys_accept4(int i_fd, uint64_t u_addr, uint64_t u_len, int i_flags)
     int64_t i_result;
     for (;;) {
         if (p_sock->i_handle < 0) {
-            p_sock->i_handle = net_tcp_serve(p_sock->i_owner, p_sock->u_port);
+            take_handle(p_sock,
+                        net_tcp_serve(p_sock->i_owner, p_sock->u_port));
         }
         int i_state = (p_sock->i_handle >= 0)
                       ? net_tcp_state(p_sock->i_owner, p_sock->i_handle) : -1;
@@ -581,7 +605,8 @@ int64_t sys_accept4(int i_fd, uint64_t u_addr, uint64_t u_len, int i_flags)
             net_tcp_ends(p_sock->i_owner, i_conn, &u_local, &u_local_port,
                          &u_peer, &u_peer_port);
             net_tcp_give(p_sock->i_owner, i_conn, i_owner);
-            p_sock->i_handle = net_tcp_serve(p_sock->i_owner, p_sock->u_port);
+            take_handle(p_sock,
+                        net_tcp_serve(p_sock->i_owner, p_sock->u_port));
             i_result = sock_install(SOCK_STREAM, false, i_conn, i_owner,
                                     i_flags);
             if (i_result < 0) {
@@ -597,7 +622,7 @@ int64_t sys_accept4(int i_fd, uint64_t u_addr, uint64_t u_len, int i_flags)
         }
         if (i_state < 0 && p_sock->i_handle >= 0) {
             /* reset before it was taken: listen again and keep waiting */
-            p_sock->i_handle = -1;
+            take_handle(p_sock, -1);
         }
         i_result = wait_more(p_file, 0, u_deadline);
         if (i_result < 0) {
@@ -639,7 +664,8 @@ int64_t sys_connect(int i_fd, uint64_t u_addr, uint32_t u_len)
         }
     } else if (i_why == 0) {
         if (p_sock->i_handle < 0) {
-            p_sock->i_handle = net_tcp_open(p_sock->i_owner, u_ip, u_port);
+            take_handle(p_sock,
+                        net_tcp_open(p_sock->i_owner, u_ip, u_port));
             i_why = (p_sock->i_handle < 0) ? -EAGAIN : 0;
             if (i_why == 0 && (p_file->u_flags & O_NONBLOCK)) {
                 i_why = -EINPROGRESS;

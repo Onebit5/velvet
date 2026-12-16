@@ -59,8 +59,9 @@ void kfree(void *p)
 #undef sched_yield
 #include <uapi/velvet/errno.h>
 #include <uapi/velvet/fcntl.h>
-/* the host's S_IFIFO is the number the kernel's is */
+/* the host's S_IFIFO and POLLIN are the numbers the kernel's are */
 #include <sys/stat.h>
+#include <poll.h>
 
 static int failures = 0;
 #define CHECK(cond, msg) do { \
@@ -71,6 +72,7 @@ static int failures = 0;
 
 static struct pipe *sleeping_on;     /* set by the test, drained on sleep */
 static int sleeps, wakes;
+static struct waitq *s_p_woken;     /* the last queue woken */
 
 void waitq_enqueue(struct waitq *q)
 {
@@ -78,7 +80,26 @@ void waitq_enqueue(struct waitq *q)
 }
 void waitq_wake_all(struct waitq *q)
 {
-    (void)q; wakes++;
+    s_p_woken = q;
+    wakes++;
+}
+
+/*
+ * a poll's table, here the queues it was put on and the files they are
+ * of, for the suite to look at
+ */
+struct poll_table {
+    struct waitq *arr_queues[4];
+    struct file *arr_files[4];
+    int i_count;
+};
+void poll_wait(struct file *p_file, struct waitq *q,
+               struct poll_table *p_table)
+{
+    if (p_table != NULL && p_table->i_count < 4) {
+        p_table->arr_files[p_table->i_count] = p_file;
+        p_table->arr_queues[p_table->i_count++] = q;
+    }
 }
 
 /* what a reader on another core would have done while the test was asleep. */
@@ -413,6 +434,47 @@ int main(void)
         CHECK(p_pipe->writers == 0 && p_pipe->readers == 1
               && pipe_count() == before + 1,
               "each counts as its end until it goes");
+        file_put(p_read);
+    }
+
+    /*
+     * what a poll of each end waits on: the queue a write wakes for the
+     * reading end, the one a read wakes for the writing end, and both
+     * for one open both ways. a poll that only asks waits on nothing
+     */
+    {
+        struct file *p_read = NULL;
+        struct file *p_write = NULL;
+        char arr_got[4];
+        CHECK(pipe_open(&p_read, &p_write), "a pipe to poll opens");
+        struct pipe *p_pipe = p_read->p_private;
+        struct poll_table table = { .i_count = 0 };
+        CHECK(p_read->p_ops->poll(p_read, &table) == 0
+              && table.i_count == 1 && table.arr_files[0] == p_read
+              && table.arr_queues[0] == &p_pipe->readable,
+              "a poll of the empty reading end waits on its readable queue");
+        CHECK(p_write->p_ops->write(p_write, "w", 1) == 1
+              && s_p_woken == &p_pipe->readable
+              && (p_read->p_ops->poll(p_read, NULL) & POLLIN),
+              "which a write wakes, and then it is POLLIN");
+        table.i_count = 0;
+        CHECK(p_write->p_ops->poll(p_write, &table) == POLLOUT
+              && table.i_count == 1
+              && table.arr_queues[0] == &p_pipe->writable
+              && p_read->p_ops->read(p_read, arr_got, 1) == 1
+              && s_p_woken == &p_pipe->writable,
+              "the writing end waits on the queue a read wakes");
+        struct file *p_both = pipe_reopen(p_read, FILE_READ | FILE_WRITE);
+        table.i_count = 0;
+        p_both->p_ops->poll(p_both, &table);
+        CHECK(table.i_count == 2 && table.arr_queues[0] == &p_pipe->readable
+              && table.arr_queues[1] == &p_pipe->writable,
+              "and an end open both ways on both");
+        file_put(p_both);
+        file_put(p_write);
+        CHECK(s_p_woken == &p_pipe->readable
+              && (p_read->p_ops->poll(p_read, NULL) & POLLHUP),
+              "the last writer going wakes a reader's poll, to POLLHUP");
         file_put(p_read);
     }
 

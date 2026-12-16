@@ -127,6 +127,13 @@ is told. a terminal whose far side can go away keeps count of the files
 open on it and may refuse to be opened, and only waiting and the last
 close are done without the terminal's lock held.
 
+a poll of a terminal waits on the queues its end names, where a byte
+typed and room to show more come: input's queue for the console's, the
+two rings for a pty's slave, and the other two for its master. a change
+of modes or a hangup changes the answer with nothing typed, ``ICANON``
+going off making half a line ready, so a terminal has a queue of its own
+that ``TCSETS`` and a hangup wake, which a poll waits on as well.
+
 a terminal belongs to a **session**. a session leader with none takes
 one with ``TIOCSCTTY``, or by opening one nobody has, for reading and
 without ``O_NOCTTY``, and has it until it lets go with ``TIOCNOTTY`` or

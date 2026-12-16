@@ -45,7 +45,7 @@ number  name               where                  notes
 4       stat               arch/x86_64/syscall.c  newfstatat, following a link
 5       fstat              fs/stat.c
 6       lstat              arch/x86_64/syscall.c  newfstatat, not following one
-7       poll               fs/select.c            every 10 ms
+7       poll               fs/select.c
 8       lseek              fs/read_write.c
 9       mmap               mm/mmap.c              anonymous or of a file,
                                                   private or shared
@@ -66,7 +66,7 @@ number  name               where                  notes
 21      access             arch/x86_64/syscall.c  faccessat from the working
                                                   directory
 22      pipe               arch/x86_64/syscall.c  pipe2 with no flags
-23      select             fs/select.c            every 10 ms
+23      select             fs/select.c
 24      sched_yield        sched/sys.c
 25      mremap             mm/mmap.c              smaller in place; larger is
                                                   -ENOMEM
@@ -354,7 +354,6 @@ these answer, but less than they will:
   end mapped, as zeroes, where a program touching them would be sent
   ``SIGBUS`` elsewhere.
 - mremap only makes a mapping smaller.
-- poll and select look again every 10 ms rather than being woken.
 - the interval timers count real time only; ``ITIMER_VIRTUAL`` and
   ``ITIMER_PROF`` are ``-EINVAL``.
 - sockets are ``AF_INET`` only, a stream or a datagram, and the network

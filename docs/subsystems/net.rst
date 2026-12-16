@@ -201,6 +201,13 @@ is up, its address, its netmask and its router.
     socket files in ``net/sockets.c`` look again, and a signal ends their
     wait the way it ends any other.
 
+``struct waitq *net_queue(int handle);``
+    the queue woken whenever what a handle would answer may have changed:
+    a datagram in, or a connection's bytes, room, state or end. the queues
+    are kept beside the tables, which clear a slot whole when it is used
+    again. a poll of a socket waits on its handle's, and on one of the
+    socket's own for a handle it takes or changes meanwhile.
+
 ``int64_t net_tcp_recv(int owner, int handle, void *out, size_t max);``
     what has arrived, up to max: how much, 0 at the end of the stream, or
     -1 for nothing yet.

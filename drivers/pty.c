@@ -11,6 +11,7 @@
 #include <velvet/kmalloc.h>
 #include <velvet/namei.h>
 #include <velvet/pipe.h>
+#include <velvet/poll.h>
 #include <velvet/process.h>
 #include <velvet/sched.h>
 #include <velvet/string.h>
@@ -123,6 +124,15 @@ static void pty_flush(struct tty *t)
     empty(&pty_of(t)->typed);
 }
 
+/* what the master writes comes to the slave, and room shows as it reads */
+static void pty_poll(struct tty *t, struct file *p_file,
+                     struct poll_table *p_table)
+{
+    struct pty *p = pty_of(t);
+    poll_wait(p_file, &p->typed.readable, p_table);
+    poll_wait(p_file, &p->shown.writable, p_table);
+}
+
 static bool pty_wait(struct tty *t)
 {
     struct pty *p = pty_of(t);
@@ -201,6 +211,7 @@ static const struct tty_end pty_end = {
     .take = pty_take,
     .flush = pty_flush,
     .wait = pty_wait,
+    .poll = pty_poll,
     .put = pty_put,
     .room = pty_room,
     .wait_room = pty_wait_room,
@@ -300,9 +311,17 @@ static int64_t master_write(struct file *p_file, const void *p_buf,
     return (int64_t)sz_done;
 }
 
-static uint32_t master_poll(struct file *p_file)
+/*
+ * the other way round from the slave's: what the terminal shows, and the
+ * last slave closing, come to the master, and room to type as the slave
+ * takes what was typed
+ */
+static uint32_t master_poll(struct file *p_file,
+                            struct poll_table *p_table)
 {
     struct pty *p = p_file->p_private;
+    poll_wait(p_file, &p->shown.readable, p_table);
+    poll_wait(p_file, &p->typed.writable, p_table);
     tty_drain(&p->tty);
     uint64_t u_flags = spin_lock_irq(&g_tty_lock);
     uint32_t u_mask = (pipe_pending(&p->shown) > 0 ? POLLIN : 0)

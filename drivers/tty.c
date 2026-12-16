@@ -16,6 +16,7 @@
 #include <velvet/console.h>
 #include <velvet/file.h>
 #include <velvet/pit.h>
+#include <velvet/poll.h>
 #include <velvet/errno.h>
 #include <velvet/string.h>
 #include <asm/uaccess.h>
@@ -165,6 +166,12 @@ static bool console_wait(struct tty *t)
     return input_wait(t->u_console);
 }
 
+static void console_poll(struct tty *t, struct file *p_file,
+                         struct poll_table *p_table)
+{
+    poll_wait(p_file, input_queue(t->u_console), p_table);
+}
+
 /*
  * bytes onto a terminal's console. what is printed goes to the console
  * of the thread printing it, so for as long as this takes the writer is
@@ -261,6 +268,7 @@ static const struct tty_end console_end = {
     .take = console_take,
     .flush = console_flush,
     .wait = console_wait,
+    .poll = console_poll,
     .put = console_put,
     .size = console_size_of,
 };
@@ -658,10 +666,16 @@ static bool readable(const struct tty *t)
     return t->sz_ready >= sz_want;
 }
 
-/* and one whose far side is gone is everything at once, since nothing waits */
-static uint32_t tty_poll(struct file *p_file)
+/*
+ * and one whose far side is gone is everything at once, since nothing
+ * waits. a poll waits for a byte typed and room to show more where the
+ * end keeps them, and for a change of modes or a hangup here
+ */
+static uint32_t tty_poll(struct file *p_file, struct poll_table *p_table)
 {
     struct tty *t = p_file->p_private;
+    poll_wait(p_file, &t->changed, p_table);
+    t->p_end->poll(t, p_file, p_table);
     tty_drain(t);
     uint64_t u_flags = spin_lock_irq(&g_tty_lock);
     uint32_t u_mask = (readable(t) ? POLLIN : 0)
@@ -700,6 +714,7 @@ static void set_termios(struct tty *t, const struct termios *p_new,
     }
     t->termios = *p_new;
     spin_unlock_irq(&g_tty_lock, u_flags);
+    waitq_wake_all(&t->changed);
 }
 
 /* the caller's own terminal, or why not: -ENOTTY for any other */
@@ -1020,6 +1035,7 @@ void tty_hangup(struct tty *t)
     let_go_of(t);
     forget(t);
     spin_unlock_irq(&g_tty_lock, u_flags);
+    waitq_wake_all(&t->changed);
     if (i_leader != 0) {
         process_signal(i_leader, SIGHUP);
         process_signal(i_leader, SIGCONT);

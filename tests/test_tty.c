@@ -110,6 +110,11 @@ bool input_wait(unsigned u_c)
 {
     return input_waiting(u_c);
 }
+static struct waitq s_arr_typed_at[VCONSOLE_COUNT];
+struct waitq *input_queue(unsigned u_c)
+{
+    return &s_arr_typed_at[u_c];
+}
 
 /* a clock that moves only when a timed read sleeps on it */
 static uint64_t s_u_now;
@@ -181,9 +186,41 @@ void waitq_enqueue(struct waitq *p_q)
 void waitq_sleep(void)
 {
 }
+/* the queues woken since the suite last set the count to 0 */
+static struct waitq *s_arr_woken[32];
+static int s_i_woken;
 void waitq_wake_all(struct waitq *p_q)
 {
-    (void)p_q;
+    if (s_i_woken < 32) {
+        s_arr_woken[s_i_woken++] = p_q;
+    }
+}
+
+/* a poll's table, here the queues it was put on, for the suite to look at */
+struct poll_table {
+    struct waitq *arr_queues[4];
+    int i_count;
+};
+void poll_wait(struct file *p_file, struct waitq *q,
+               struct poll_table *p_table)
+{
+    (void)p_file;
+    if (p_table != NULL && p_table->i_count < 4) {
+        p_table->arr_queues[p_table->i_count++] = q;
+    }
+}
+
+/* whether any queue a poll waits on has been woken */
+static bool poll_woken(const struct poll_table *p_table)
+{
+    for (int i_at = 0; i_at < p_table->i_count; i_at++) {
+        for (int i_w = 0; i_w < s_i_woken; i_w++) {
+            if (s_arr_woken[i_w] == p_table->arr_queues[i_at]) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 /* a descriptor is a number handed out in order, the file kept for the test */
@@ -375,6 +412,27 @@ int main(void)
           && rd(p_tty, arr_buf, sizeof arr_buf) == 3
           && memcmp(arr_buf, "raw", 3) == 0,
           "and turning it on makes what was typed raw one line");
+
+    /*
+     * what a poll waits on: a key typed at the terminal's console, and a
+     * change of its modes. half a line is not ready until ICANON goes
+     * off, which wakes the poll to find it is
+     */
+    struct poll_table tty_table = { .i_count = 0 };
+    type(1, "par");
+    CHECK(!(p_tty->p_ops->poll(p_tty, &tty_table) & POLLIN)
+          && tty_table.i_count == 2
+          && tty_table.arr_queues[1] == input_queue(1),
+          "a poll of a console's terminal waits on the keys typed there");
+    struct poll_table modes_table = { .i_count = 1 };
+    modes_table.arr_queues[0] = tty_table.arr_queues[0];
+    s_i_woken = 0;
+    ctl(p_tty, TCSETS, &raw);
+    CHECK(poll_woken(&modes_table) && (p_tty->p_ops->poll(p_tty, NULL) & POLLIN)
+          && rd(p_tty, arr_buf, sizeof arr_buf) == 3,
+          "and on its modes, which ICANON going off with half a line typed "
+          "wakes, to POLLIN");
+    ctl(p_tty, TCSETS, &mode);
 
     int32_t i_count = -1;
     type(1, "x\r");
@@ -584,6 +642,24 @@ int main(void)
           && rd(p_master, arr_buf, sizeof arr_buf) == -EAGAIN
           && rd(p_slave, arr_buf, sizeof arr_buf) == -EAGAIN,
           "and read one at a time, neither end waiting when told not to");
+    struct poll_table slave_table = { .i_count = 0 };
+    struct poll_table master_table = { .i_count = 0 };
+    CHECK(p_slave->p_ops->poll(p_slave, &slave_table) == POLLOUT
+          && slave_table.i_count == 3
+          && p_master->p_ops->poll(p_master, &master_table) == POLLOUT
+          && master_table.i_count == 2,
+          "a poll of the slave waits on three queues, and of the master on "
+          "two");
+    s_i_woken = 0;
+    CHECK(p_master->p_ops->write(p_master, "z\r", 2) == 2
+          && poll_woken(&slave_table)
+          && (p_slave->p_ops->poll(p_slave, NULL) & POLLIN)
+          && poll_woken(&master_table)
+          && (p_master->p_ops->poll(p_master, NULL) & POLLIN),
+          "a line the master writes wakes the slave's poll, and its echo "
+          "the master's");
+    rd(p_slave, arr_buf, sizeof arr_buf);
+    rd(p_master, arr_buf, sizeof arr_buf);
     int32_t i_waiting = -1;
     p_slave->p_ops->write(p_slave, "xyz", 3);
     CHECK(ctl(p_master, FIONREAD, &i_waiting) == 0 && i_waiting == 3
@@ -648,7 +724,7 @@ int main(void)
     /* the slave closed, and the master closed */
     file_put(p_slave);
     CHECK(rd(p_master, arr_buf, sizeof arr_buf) == -EIO
-          && (p_master->p_ops->poll(p_master) & POLLHUP),
+          && (p_master->p_ops->poll(p_master, NULL) & POLLHUP),
           "with every slave closed the master reads EIO");
     p_slave = pty_open_slave(0, FILE_READ | FILE_WRITE);
     p_slave->p_ops->open(p_slave, O_RDWR | O_NOCTTY);
@@ -670,7 +746,7 @@ int main(void)
     struct termios hung;
     CHECK(rd(p_slave, arr_buf, sizeof arr_buf) == 0
           && p_slave->p_ops->write(p_slave, "z", 1) == -EIO
-          && (p_slave->p_ops->poll(p_slave) & POLLHUP)
+          && (p_slave->p_ops->poll(p_slave, NULL) & POLLHUP)
           && ctl(p_slave, TCGETS, &hung) == -EIO,
           "and hangs the slave up: the end to read, EIO for anything else");
     be(i_sh, 0);

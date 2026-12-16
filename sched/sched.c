@@ -383,6 +383,13 @@ static void unqueue_all(struct thread *t)
     t->p_waits = NULL;
 }
 
+void wait_begin(void)
+{
+    uint64_t flags = spin_lock_irq(&sched_lock);
+    current->b_waiting = true;
+    spin_unlock_irq(&sched_lock, flags);
+}
+
 void wait_add(struct waitq *q, struct wait_entry *p_entry)
 {
     uint64_t flags = spin_lock_irq(&sched_lock);
