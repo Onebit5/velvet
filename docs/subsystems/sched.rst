@@ -57,6 +57,15 @@ exactly as badly as it sounds. the other cores are woken by
 ``arch/x86_64/trampoline.asm`` in real mode; see `the x86 parts
 <arch.rst>`_.
 
+an idle core halts until an interrupt comes, and looks for work after
+every one: the run queue under the lock with interrupts off, and when
+nothing wants the core, the halt with interrupts coming back on in one
+go (``cpu_idle_irq_on()``), so a thread made ready after the look, which
+an interrupt made ready, ends the halt. a thread made ready is offered
+to an idle core, which another core kicks out of its halt to look again
+(``cpu_kick()``). until 0.4.12 an idle core looked only when its quantum
+ran out, up to 50 ms after the thread was woken.
+
 the context switch
 ~~~~~~~~~~~~~~~~~~
 
@@ -867,6 +876,10 @@ ready, goes to sleep, or stops existing.
 
 ``bool sched_join(unsigned cpu, const char *idle_name);``
     a core other than the first, joining the scheduler.
+
+``void sched_idle(void);``
+    the idle loop, which a core that joined runs from then on, standing on
+    the idle thread it joined with.
 
 ``size_t sched_cores_scheduling(void);``
     how many cores are actually taking work
