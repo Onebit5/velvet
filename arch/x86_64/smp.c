@@ -216,6 +216,13 @@ void smp_tlb_ipi(void)
     lapic_eoi();
 }
 
+void smp_kick(uint32_t u_cpu)
+{
+    if (u_cpu < cpu_count && cpus[u_cpu].online && lapic_available()) {
+        lapic_send_ipi(cpus[u_cpu].apic_id, SMP_IPI_KICK);
+    }
+}
+
 void smp_tlb_poll(void)
 {
     uint32_t u_me = smp_this_cpu();

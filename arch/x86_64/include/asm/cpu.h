@@ -48,6 +48,13 @@ ARCH_INLINE void cpu_relax(void)
 ARCH_INLINE void cpu_idle(void)
 {
 }
+ARCH_INLINE void cpu_idle_irq_on(void)
+{
+}
+ARCH_INLINE void cpu_kick(uint32_t u_cpu)
+{
+    (void)u_cpu;
+}
 ARCH_INLINE uint64_t cpu_frame_pointer(void)
 {
     return (uint64_t)(uintptr_t)__builtin_frame_address(0);
@@ -122,6 +129,23 @@ ARCH_INLINE void cpu_relax(void)
 ARCH_INLINE void cpu_idle(void)
 {
     asm volatile ("hlt" : : : "memory");
+}
+
+/*
+ * interrupts on and the stop, in one go: sti lets none in until the
+ * instruction after it has begun, so one already waiting, or come in
+ * between, ends the hlt instead of being taken before it and leaving
+ * the core asleep with what it brought undone
+ */
+ARCH_INLINE void cpu_idle_irq_on(void)
+{
+    asm volatile ("sti\n\thlt" : : : "memory");
+}
+
+/* core u_cpu out of any hlt it is in, to look again at what it could run */
+ARCH_INLINE void cpu_kick(uint32_t u_cpu)
+{
+    smp_kick(u_cpu);
 }
 
 ARCH_INLINE uint64_t cpu_frame_pointer(void)
