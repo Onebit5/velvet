@@ -572,11 +572,19 @@ static int64_t copy_process(struct pt_regs *p_regs, uint64_t u_flags,
      * parent's own memory, and the wait is what keeps the two from
      * running in it at once; without, the memory is the child's own
      * copy, and the wait is only the order things happen in, which is
-     * what a program calling vfork counts on
+     * what a program calling vfork counts on. the child's exec or end
+     * wakes the parent's queue
      */
-    while (process_vforking(i_pid) && !process_doomed(p_me->i_tid)) {
-        sleep_ms(1);
-    }
+    struct waitq *p_news = process_news(p_me->pid);
+    bool b_wait;
+    do {
+        waitq_enqueue(p_news);
+        b_wait = process_vforking(i_pid) && !process_doomed(p_me->i_tid);
+        if (b_wait) {
+            wait_sleep();
+        }
+        wait_end();
+    } while (b_wait);
     return i_pid;
 }
 

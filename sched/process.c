@@ -29,6 +29,15 @@ static int next_pid = 1;
 /* and every process's threads, under the same lock */
 static struct task s_arr_tasks[MAX_THREADS];
 
+/*
+ * a queue for each slot, kept beside the table rather than in it: a slot
+ * is cleared whole when it is made another process's, and a queue must
+ * never be cleared with somebody on it. a process's own threads wait on
+ * its queue, for news of a child and for the end of one another, and one
+ * woken through a slot that has since become another's looks again
+ */
+static struct waitq s_arr_news[MAX_PROCESSES];
+
 /* every process and thread made, the first included, for /proc/stat */
 static uint64_t s_u_made;
 
@@ -43,6 +52,13 @@ static struct process *slot_for(int pid)
         }
     }
     return NULL;
+}
+
+/* the queue of process i_pid, or NULL for none. the lock is held */
+static struct waitq *news_of(int i_pid)
+{
+    struct process *p = slot_for(i_pid);
+    return (p != NULL) ? &s_arr_news[p - table] : NULL;
 }
 
 static struct task *task_for(int i_tid)
@@ -317,6 +333,7 @@ int process_create(const char *name, int parent, int uid, bool announce,
 struct child_news {
     int i_parent;
     struct signal_origin origin;
+    struct waitq *p_queue;      /* the parent's, woken whatever is sent */
 };
 
 /*
@@ -328,10 +345,17 @@ static void child_news(const struct process *p, int i_code, int i_status,
                        struct child_news *p_out)
 {
     p_out->i_parent = 0;
+    p_out->p_queue = NULL;
     const struct process *p_parent = slot_for(p->parent);
     if (p_parent == NULL || p_parent->exited) {
         return;
     }
+    /*
+     * a parent waiting for this child is woken whatever it is sent: a
+     * stop it asked not to hear of is still one wait4 reports, and a
+     * signal it leaves to the default is dropped as it is raised
+     */
+    p_out->p_queue = &s_arr_news[p_parent - table];
     if (i_code == CLD_STOPPED
         && (p_parent->sig.arr_action[SIGCHLD].sa_flags & SA_NOCLDSTOP)) {
         return;
@@ -348,6 +372,9 @@ static void tell_parent(const struct child_news *p_news)
 {
     if (p_news->i_parent != 0) {
         process_send_signal(p_news->i_parent, SIGCHLD, &p_news->origin);
+    }
+    if (p_news->p_queue != NULL) {
+        waitq_wake_all(p_news->p_queue);
     }
 }
 
@@ -526,7 +553,13 @@ bool process_thread_ended(int i_tid, int i_code, uint64_t u_now_ms)
         i_status = (p != NULL) ? p->i_wait_status : 0;
     }
     int i_pid = (p != NULL) ? p->pid : 0;
+    struct waitq *p_news = (p != NULL) ? &s_arr_news[p - table] : NULL;
     spin_unlock_irq(&process_lock, u_flags);
+
+    /* a thread of it running a program waits for the others to end */
+    if (p_news != NULL) {
+        waitq_wake_all(p_news);
+    }
     if (b_last) {
         process_exited(i_pid, i_status, u_now_ms);
     }
@@ -631,6 +664,7 @@ void process_exited(int pid, int code, uint64_t now_ms)
     bool b_first = false;
     int arr_groups[MAX_PROCESSES + 1];
     size_t sz_groups = 0;
+    struct waitq *p_init_news = NULL;
 
     /*
      * its alarm stopped before it is marked ended: from then on the slot
@@ -672,10 +706,16 @@ void process_exited(int pid, int code, uint64_t now_ms)
          * this, closes them with no lock held
          */
 
-        /* and whatever it was the parent of is init's now. */
+        /*
+         * and whatever it was the parent of is init's now. one that has
+         * ended already is init's to collect, which init, asleep waiting
+         * for a child of its own to end, has to be told
+         */
         for (size_t j = 0; j < MAX_PROCESSES; j++) {
             if (table[j].pid != 0 && table[j].parent == pid) {
                 table[j].parent = INIT_PID;
+                p_init_news = table[j].exited ? news_of(INIT_PID)
+                                              : p_init_news;
             }
         }
     }
@@ -693,6 +733,9 @@ void process_exited(int pid, int code, uint64_t now_ms)
     }
     spin_unlock_irq(&process_lock, flags);
     tell_parent(&news);
+    if (p_init_news != NULL) {
+        waitq_wake_all(p_init_news);
+    }
 
     /*
      * a stopped job nobody is left to continue would stay stopped for
@@ -906,10 +949,25 @@ void process_vfork_done(int i_pid)
 {
     uint64_t u_flags = spin_lock_irq(&process_lock);
     struct process *p = slot_for(i_pid);
-    if (p != NULL) {
+    struct waitq *p_parent = NULL;
+    if (p != NULL && p->b_vforked) {
         p->b_vforked = false;
+        p_parent = news_of(p->parent);
     }
     spin_unlock_irq(&process_lock, u_flags);
+
+    /* and the parent, asleep until now */
+    if (p_parent != NULL) {
+        waitq_wake_all(p_parent);
+    }
+}
+
+struct waitq *process_news(int i_pid)
+{
+    uint64_t u_flags = spin_lock_irq(&process_lock);
+    struct waitq *q = news_of(i_pid);
+    spin_unlock_irq(&process_lock, u_flags);
+    return q;
 }
 
 bool process_vforking(int i_pid)

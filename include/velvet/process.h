@@ -370,6 +370,14 @@ bool process_tkill(int i_tid, int i_sig, const struct signal_origin *origin);
  */
 void process_vfork_done(int i_pid);
 bool process_vforking(int i_pid);
+
+/*
+ * where the threads of process i_pid wait for news of it: one of its
+ * children ended, stopped, was continued, or is done with the program a
+ * vfork shared, and one of its own threads ended. NULL for no process
+ */
+struct waitq;
+struct waitq *process_news(int i_pid);
 bool process_signal_group(int pgid, int sig);
 
 /* stopped by `i_sig` on its way back to ring 3, rather than when sent */

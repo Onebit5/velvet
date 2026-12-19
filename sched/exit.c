@@ -71,13 +71,14 @@ int64_t sys_set_tid_address(uint64_t u_tid)
 /*
  * a child that changed, as the selector picks one: its pid, with how in
  * the status, 0 under WNOHANG when none has yet, or -ECHILD when the
- * caller has no such child to wait for. this looks every few ms, which
- * nobody will notice, and needs no queue for a child to wake
+ * caller has no such child to wait for. the caller is on its process's
+ * queue before each look, which whatever changes a child wakes
  */
 int64_t sys_wait4(int i_pid, uint64_t u_status, int i_options,
                   uint64_t u_rusage)
 {
     int i_me = current_pid();
+    struct waitq *p_news = process_news(i_me);
 
     if (i_options & ~WAIT_OPTIONS) {
         return -EINVAL;
@@ -86,41 +87,46 @@ int64_t sys_wait4(int i_pid, uint64_t u_status, int i_options,
         || (u_rusage != 0 && !access_ok(u_rusage, sizeof(struct rusage)))) {
         return -EFAULT;
     }
-    for (;;) {
-        int i_status = 0;
-        bool b_ended = false;
-        int i_who = process_reportable(i_me, i_pid, i_options, &i_status,
-                                       &b_ended);
-        if (i_who < 0) {
-            return i_who;
+    int i_status = 0;
+    bool b_ended = false;
+    int i_who;
+    bool b_wait;
+    do {
+        waitq_enqueue(p_news);
+        i_who = process_reportable(i_me, i_pid, i_options, &i_status,
+                                   &b_ended);
+        b_wait = i_who == 0 && !(i_options & WNOHANG)
+                 && !process_interrupt_pending(current_tid());
+        if (b_wait) {
+            wait_sleep();
         }
-        if (i_who > 0) {
-            /* what it ran for, and the children it collected */
-            struct rusage usage;
-            memset(&usage, 0, sizeof usage);
-            struct cpu_usage children;
-            struct cpu_usage used = sched_process_usage(i_who, &children);
-            cpu_usage_add(&used, &children);
-            usage.ru_utime = rusage_time_of(used.u_user);
-            usage.ru_stime = rusage_time_of(used.u_system);
-            usage.ru_nvcsw = (int64_t)used.u_waited;
-            usage.ru_nivcsw = (int64_t)used.u_preempted;
-            if ((u_status != 0 && put_user_i32(u_status, i_status) != 0)
-                || (u_rusage != 0
-                    && copy_to_user(u_rusage, &usage, sizeof usage) != 0)) {
-                return -EFAULT;
-            }
-            if (b_ended) {
-                user_collect(i_who, NULL);
-            }
-            return i_who;
-        }
-        if (i_options & WNOHANG) {
-            return 0;
-        }
-        if (process_interrupt_pending(current_tid())) {
-            return -ERESTARTSYS;
-        }
-        sleep_ms(10);
+        wait_end();
+    } while (b_wait);
+
+    if (i_who == 0) {
+        return (i_options & WNOHANG) ? 0 : -ERESTARTSYS;
     }
+    if (i_who < 0) {
+        return i_who;
+    }
+
+    /* what it ran for, and the children it collected */
+    struct rusage usage;
+    memset(&usage, 0, sizeof usage);
+    struct cpu_usage children;
+    struct cpu_usage used = sched_process_usage(i_who, &children);
+    cpu_usage_add(&used, &children);
+    usage.ru_utime = rusage_time_of(used.u_user);
+    usage.ru_stime = rusage_time_of(used.u_system);
+    usage.ru_nvcsw = (int64_t)used.u_waited;
+    usage.ru_nivcsw = (int64_t)used.u_preempted;
+    if ((u_status != 0 && put_user_i32(u_status, i_status) != 0)
+        || (u_rusage != 0
+            && copy_to_user(u_rusage, &usage, sizeof usage) != 0)) {
+        return -EFAULT;
+    }
+    if (b_ended) {
+        user_collect(i_who, NULL);
+    }
+    return i_who;
 }

@@ -127,6 +127,23 @@ the sleep would wake a thread in no wait, which keeps nothing, and the
 sleep would never end. a poll asked about no descriptors at all, and
 with no time limit, is that wait.
 
+every wait is made in that order: on its queues, a look, for what it
+waits for and for a signal, then the sleep, then the end. whatever comes
+after the look wakes the wait, so the sleep does not happen, and
+whatever came before it is seen. a caller that looked first and went on
+its queue after lost what came in between, a signal above all, until
+something else woke it.
+
+a process has a queue of its own, ``process_news()``, kept beside the
+process table rather than in it, since a slot is cleared whole when it
+is used again. its threads wait on it for news: ``wait4`` for a child
+that ended, stopped or was continued, a vfork's parent for its child to
+be done with the program they share, and an exec for the process's other
+threads to end. whatever changes one of those wakes it, whether or not a
+signal is sent for it: a stop the parent asked not to hear of is still
+one ``wait4`` reports, and a SIGCHLD left to its default is dropped as
+it is raised.
+
 timers
 ------
 

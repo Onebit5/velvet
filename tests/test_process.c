@@ -84,6 +84,12 @@ void sched_wake_thread(int id)
     (void)id; wakes++;
 }
 
+/* and the queues a process's threads wait on for news, woken for nobody */
+void waitq_wake_all(struct waitq *q)
+{
+    (void)q;
+}
+
 /*
  * the clock a repeating alarm is set again by, as its signal is taken:
  * the suite's to move, as it moves the timers' with timer_run
