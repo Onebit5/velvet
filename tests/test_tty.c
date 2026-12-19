@@ -183,6 +183,9 @@ void waitq_enqueue(struct waitq *p_q)
 {
     (void)p_q;
 }
+void wait_end(void)
+{
+}
 void waitq_sleep(void)
 {
 }
