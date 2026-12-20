@@ -181,6 +181,19 @@ static struct waitq s_arr_conn_queues[TCP_CONN_MAX];
 static struct waitq s_arr_socket_queues[SOCKET_MAX];
 static struct waitq s_arr_ping_queues[SOCKET_MAX];
 
+/*
+ * and the stack's own, woken when it comes to have what a socket may be
+ * waiting for it to have: an address learned, which a datagram for that
+ * next hop waits for, and a connection's slot free again, which a
+ * listener that found none waits for
+ */
+static struct waitq s_stack_queue;
+
+struct waitq *net_stack_queue(void)
+{
+    return &s_stack_queue;
+}
+
 struct waitq *net_queue(int i_handle)
 {
     if (i_handle >= TCP_HANDLE_BASE) {
@@ -219,6 +232,9 @@ static void wake_if_moved(const struct tcp_conn *c, struct seen was)
     if (now.e_state != was.e_state || now.i_errno != was.i_errno
         || now.sz_in != was.sz_in || now.sz_room != was.sz_room) {
         waitq_wake_all(&s_arr_conn_queues[c - conns]);
+    }
+    if (now.e_state == TCP_CLOSED && was.e_state != TCP_CLOSED) {
+        waitq_wake_all(&s_stack_queue);
     }
 }
 
@@ -474,6 +490,15 @@ bool net_tcp_give(int i_owner, int i_handle, int i_new_owner)
     return p_conn != NULL;
 }
 
+int64_t net_tcp_room(int i_owner, int i_handle)
+{
+    uint64_t u_flags = spin_lock_irq(&net_lock);
+    struct tcp_conn *p_conn = owned(i_owner, i_handle);
+    int64_t i_room = (p_conn != NULL) ? (int64_t)tcp_writable(p_conn) : -1;
+    spin_unlock_irq(&net_lock, u_flags);
+    return i_room;
+}
+
 int64_t net_tcp_waiting(int i_owner, int i_handle)
 {
     uint64_t u_flags = spin_lock_irq(&net_lock);
@@ -718,6 +743,7 @@ static void got_arp(const uint8_t *p, size_t len)
     uint64_t flags = spin_lock_irq(&net_lock);
     arp_learn(&cache, a.sender_ip, &a.sender_mac, pit_uptime_ms());
     spin_unlock_irq(&net_lock, flags);
+    waitq_wake_all(&s_stack_queue);
 
     if (a.op == ARP_REQUEST && my_ip != 0 && a.target_ip == my_ip) {
         uint8_t reply[ARP_PACKET_LEN];

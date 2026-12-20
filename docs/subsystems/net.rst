@@ -198,15 +198,23 @@ is up, its address, its netmask and its router.
 
 ``size_t net_socket_pending(int owner, int handle);``
     how many datagrams are waiting on a socket. nothing here waits: the
-    socket files in ``net/sockets.c`` look again, and a signal ends their
-    wait the way it ends any other.
+    socket files in ``net/sockets.c`` sleep on the queues below and look
+    again when woken, and a signal ends their wait the way it ends any
+    other.
 
 ``struct waitq *net_queue(int handle);``
     the queue woken whenever what a handle would answer may have changed:
     a datagram in, or a connection's bytes, room, state or end. the queues
     are kept beside the tables, which clear a slot whole when it is used
-    again. a poll of a socket waits on its handle's, and on one of the
-    socket's own for a handle it takes or changes meanwhile.
+    again. a poll of a socket, and a call on it that waits, waits on its
+    handle's, and on one of the socket's own for a handle it takes or
+    changes meanwhile.
+
+``struct waitq *net_stack_queue(void);``
+    the stack's own queue, woken when an address is learned, which a
+    datagram for that next hop waits for, and when a connection's slot is
+    free again, which a listener that found none waits for, in place of a
+    handle's.
 
 ``int64_t net_tcp_recv(int owner, int handle, void *out, size_t max);``
     what has arrived, up to max: how much, 0 at the end of the stream, or
@@ -221,6 +229,9 @@ is up, its address, its netmask and its router.
 
 ``int64_t net_tcp_waiting(int owner, int handle);``
     bytes received and not yet read, which is ``FIONREAD``.
+
+``int64_t net_tcp_room(int owner, int handle);``
+    room left to send into, which a stream's ``POLLOUT`` is.
 
 ``bool net_tcp_ends(int owner, int handle, ipv4 *local, uint16_t *local_port, ipv4 *remote, uint16_t *remote_port);``
     the addresses and ports at either end, for getsockname and getpeername.
