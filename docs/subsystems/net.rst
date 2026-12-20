@@ -185,10 +185,15 @@ is up, its address, its netmask and its router.
     where anything not on this wire is sent, 0 for nowhere.
 
 ``void net_service_ready(void);``
-    the poll thread saying which thread it is, so the card has somebody to wake.
+    the poll thread saying which thread it is, so the card has somebody to
+    wake. it is the one thread that sends a segment, and a connection
+    given something to send, a syn, bytes or a fin, wakes it too, as does
+    a segment coming in, which may leave its connection something to
+    answer.
 
 ``#define NET_FALLBACK_MS 500``
-    how long that thread waits when nothing wakes it.
+    how long that thread waits when nothing wakes it: what is left for it
+    then is a retransmission due or a TIME_WAIT over.
 
 ``bool net_send_ip(ipv4 to, uint8_t protocol, const void *payload, size_t len);``
     send a datagram to an address on this wire.

@@ -197,11 +197,20 @@ static void network_service(void *arg)
 
     /*
      * with no address until something gives it one. until then the
-     * machine listens to the wire and says nothing on it
+     * machine listens to the wire and says nothing on it.
+     *
+     * the wait is begun before each look: a frame, or a connection given
+     * something to send, that comes while the thread looks wakes it, and
+     * the sleep after does not happen. a plain sleep after the look lost
+     * that wake, and what it was for waited out the fallback, which is
+     * left for what nothing wakes: a retransmission due, a TIME_WAIT over
      */
     for (;;) {
+        wait_begin();
         net_poll();
-        sleep_ms(NET_FALLBACK_MS);
+        wait_timeout(NET_FALLBACK_MS);
+        wait_sleep();
+        wait_end();
     }
 }
 
