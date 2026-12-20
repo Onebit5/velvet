@@ -77,11 +77,8 @@ delete ``ESC [ 3 ~``, end ``ESC [ 4 ~`` and the page keys ``ESC [ 5 ~`` and
 the terminal gets first refusal at every key, for the ones that switch
 or scroll consoles.
 
-``input_wait()`` sleeps on a console's queue, which is how a shell sits
-at a prompt all day burning zero cycles. it wakes for an interrupt too:
-a reader whose process is interrupted with nothing waiting is told so
-and takes nothing, so the next key typed is still there for whoever
-reads it.
+a read of a console's terminal sleeps on that console's queue, which is
+how a shell sits at a prompt all day burning zero cycles.
 
 the keyboard and the mouse
 --------------------------
@@ -120,19 +117,21 @@ where what is typed at it comes from, and where what it shows goes. the
 discipline is the same for every terminal, and the ends are all that make
 one a console's or a pty's: for a console, the keys typed at that
 console, out of input's ring, and that console's screen. an end can take
-a byte, throw away what it has not handed over, wait for more, and show
-bytes; one that can be full says how much room it has and waits for
-more, and one that is not always the size of a screen keeps the size it
-is told. a terminal whose far side can go away keeps count of the files
-open on it and may refuse to be opened, and only waiting and the last
-close are done without the terminal's lock held.
+a byte, throw away what it has not handed over, and show bytes, and it
+names the queue a byte typed wakes; one that can be full says how much
+room it has and names the queue room wakes, and one that is not always
+the size of a screen keeps the size it is told. a terminal whose far
+side can go away keeps count of the files open on it and may refuse to
+be opened, and only the last close is done without the terminal's lock
+held.
 
-a poll of a terminal waits on the queues its end names, where a byte
-typed and room to show more come: input's queue for the console's, the
-two rings for a pty's slave, and the other two for its master. a change
-of modes or a hangup changes the answer with nothing typed, ``ICANON``
-going off making half a line ready, so a terminal has a queue of its own
-that ``TCSETS`` and a hangup wake, which a poll waits on as well.
+a read waiting for a byte, a write waiting for room, and a poll wait on
+the queues the end names: input's queue for the console's, the two rings
+for a pty's slave, and the other two for its master. a change of modes or
+a hangup changes the answer with nothing typed, ``ICANON`` going off
+making half a line ready, so a terminal has a queue of its own that
+``TCSETS`` and a hangup wake, which each of them waits on as well. a
+read with ``VTIME`` has its time as the wait's limit.
 
 a terminal belongs to a **session**. a session leader with none takes
 one with ``TIOCSCTTY``, or by opening one nobody has, for reading and

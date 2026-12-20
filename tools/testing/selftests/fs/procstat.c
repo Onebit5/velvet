@@ -14,6 +14,7 @@
 #include <sys/sysinfo.h>
 
 #define TEXT_MAX 16384
+#define GIVE_UP  5000           /* a count that never moves fails, not hangs */
 
 static char s_arr_text[TEXT_MAX];
 
@@ -38,9 +39,18 @@ static long long counted(const char *str_name)
     return -1;
 }
 
+static long now_ms(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 /*
- * a cpu line's ten numbers added up, into *p_sum, and its user time into
- * *p_user: false for a line that does not have ten
+ * a cpu line's ten numbers added up, into *p_sum, and its time in ring 3
+ * into *p_user, which is user and nice, a niced program's being counted
+ * apart: false for a line that does not have ten
  */
 static bool cpu_line(const char *str_line, long long *p_sum,
                      long long *p_user)
@@ -57,7 +67,9 @@ static bool cpu_line(const char *str_line, long long *p_sum,
         if (p_end == p_at) {
             break;
         }
-        *p_user = (i_fields == 0) ? i_value : *p_user;
+        *p_user = (i_fields == 0) ? i_value
+                  : (i_fields == 1) ? *p_user + i_value
+                  : *p_user;
         *p_sum += i_value;
         i_fields++;
         p_at = p_end;
@@ -125,11 +137,20 @@ static void check_stat(void)
         _exit(0);
     }
     waitpid(i_child, NULL, 0);
-    for (volatile long i_spin = 0; i_spin < 30000000; i_spin++) {
-    }
+
+    /*
+     * and a spin in ring 3 until the time there moves. a spin of a fixed
+     * length was under one clock tick on a fast enough machine, which
+     * moved nothing however right the counting was
+     */
     long long i_user_before = i_user;
-    slurp("/proc/stat");
-    cores_in_stat(&i_all, &i_each, &i_user);
+    long i_from = now_ms();
+    do {
+        for (volatile long i_spin = 0; i_spin < 1000000; i_spin++) {
+        }
+        slurp("/proc/stat");
+        cores_in_stat(&i_all, &i_each, &i_user);
+    } while (i_user <= i_user_before && now_ms() - i_from < GIVE_UP);
     ksft_test_result(counted("ctxt") > i_switches
                      && counted("processes") > i_made
                      && i_user > i_user_before,

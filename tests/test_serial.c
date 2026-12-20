@@ -36,33 +36,9 @@ void pic_unmask(uint8_t irq)
     (void)irq;
 }
 struct waitq;
-void waitq_block(struct waitq *q)
-{
-    (void)q;
-}
-void waitq_enqueue(struct waitq *q)
-{
-    (void)q;
-}
-void waitq_sleep(void)
-{
-}
 void waitq_wake_all(struct waitq *q)
 {
     (void)q;
-}
-
-/* a reader, and whether its process has been interrupted */
-#include <velvet/thread.h>
-static struct thread s_reader = { .pid = 7, .i_tid = 7 };
-static bool s_b_interrupted;
-struct thread *sched_current(void)
-{
-    return &s_reader;
-}
-bool process_interrupt_pending(int i_tid)
-{
-    return i_tid == s_reader.i_tid && s_b_interrupted;
 }
 
 /*

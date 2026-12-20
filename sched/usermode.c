@@ -880,9 +880,16 @@ static bool alone(struct thread *p_me)
     if (!process_doom_others(p_me->i_tid, 0, true)) {
         return false;
     }
-    while (process_thread_count(p_me->pid) > 1) {
-        sleep_ms(1);
-    }
+    struct waitq *p_news = process_news(p_me->pid);
+    bool b_wait;
+    do {
+        waitq_enqueue(p_news);
+        b_wait = process_thread_count(p_me->pid) > 1;
+        if (b_wait) {
+            wait_sleep();
+        }
+        wait_end();
+    } while (b_wait);
     process_lead(p_me->i_tid);
     p_me->i_tid = p_me->pid;
     return true;

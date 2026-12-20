@@ -177,13 +177,18 @@ int64_t pipe_read(struct pipe *p, int i_tid, void *buf, uint64_t len,
             spin_unlock_irq(&p->lock, flags);
             return -EAGAIN;
         }
+
+        /*
+         * on the queue first, then a look for a signal, then let go and
+         * sleep: a signal raised after the look wakes the sleep, and one
+         * raised before it is seen
+         */
+        waitq_enqueue(&p->readable);
         if (process_interrupt_pending(i_tid)) {
             spin_unlock_irq(&p->lock, flags);
+            wait_end();
             return -EINTR;
         }
-
-        /* on the queue first, then let go, then sleep. */
-        waitq_enqueue(&p->readable);
         spin_unlock_irq(&p->lock, flags);
         waitq_sleep();
         flags = spin_lock_irq(&p->lock);
@@ -220,11 +225,12 @@ int64_t pipe_write(struct pipe *p, int i_tid, const void *buf, uint64_t len,
                 spin_unlock_irq(&p->lock, flags);
                 return (done > 0) ? (int64_t)done : -EAGAIN;
             }
+            waitq_enqueue(&p->writable);
             if (process_interrupt_pending(i_tid)) {
                 spin_unlock_irq(&p->lock, flags);
+                wait_end();
                 return (done > 0) ? (int64_t)done : -EINTR;
             }
-            waitq_enqueue(&p->writable);
             spin_unlock_irq(&p->lock, flags);
             waitq_sleep();
             flags = spin_lock_irq(&p->lock);
@@ -484,11 +490,12 @@ static int64_t fifo_open(struct file *p_file, int i_flags)
     uint32_t u_seen = *p_opens;
     struct waitq *p_q = b_read ? &p->readable : &p->writable;
     while (*p_there == 0 && *p_opens == u_seen) {
+        waitq_enqueue(p_q);
         if (process_interrupt_pending(caller())) {
             spin_unlock_irq(&p->lock, u_pipe);
+            wait_end();
             return -ERESTARTSYS;
         }
-        waitq_enqueue(p_q);
         spin_unlock_irq(&p->lock, u_pipe);
         waitq_sleep();
         u_pipe = spin_lock_irq(&p->lock);

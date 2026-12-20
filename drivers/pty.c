@@ -71,23 +71,23 @@ struct tty *pty_tty_at(size_t sz_index)
 /*
  * with the lock held, taken as u_flags: let go of it, and sleep on p_q
  * unless b_ready says there is nothing to wait for. false when a signal
- * for the caller is waiting, which also ends the sleep
+ * for the caller is waiting, which also ends the sleep. on the queue
+ * before the look for one, so one raised after the look wakes the wait
  */
 static bool nap(struct waitq *p_q, bool b_ready, uint64_t u_flags)
 {
-    int i_tid = current_tid();
     if (b_ready) {
         spin_unlock_irq(&g_tty_lock, u_flags);
         return true;
     }
-    if (i_tid != 0 && process_interrupt_pending(i_tid)) {
-        spin_unlock_irq(&g_tty_lock, u_flags);
-        return false;
-    }
     waitq_enqueue(p_q);
+    bool b_signal = process_interrupt_pending(current_tid());
     spin_unlock_irq(&g_tty_lock, u_flags);
-    waitq_sleep();
-    return true;
+    if (!b_signal) {
+        wait_sleep();
+    }
+    wait_end();
+    return !b_signal;
 }
 
 /* everything waiting on the pty woken, to find out what changed */
@@ -125,20 +125,9 @@ static void pty_flush(struct tty *t)
 }
 
 /* what the master writes comes to the slave, and room shows as it reads */
-static void pty_poll(struct tty *t, struct file *p_file,
-                     struct poll_table *p_table)
+static struct waitq *pty_typed_queue(struct tty *t)
 {
-    struct pty *p = pty_of(t);
-    poll_wait(p_file, &p->typed.readable, p_table);
-    poll_wait(p_file, &p->shown.writable, p_table);
-}
-
-static bool pty_wait(struct tty *t)
-{
-    struct pty *p = pty_of(t);
-    uint64_t u_flags = spin_lock_irq(&g_tty_lock);
-    return nap(&p->typed.readable,
-               pipe_pending(&p->typed) > 0 || t->b_hung, u_flags);
+    return &pty_of(t)->typed.readable;
 }
 
 static void pty_put(struct tty *t, const char *p_bytes, size_t sz_len)
@@ -153,12 +142,9 @@ static size_t pty_room(struct tty *t)
     return pipe_room(&pty_of(t)->shown);
 }
 
-static bool pty_wait_room(struct tty *t)
+static struct waitq *pty_room_queue(struct tty *t)
 {
-    struct pty *p = pty_of(t);
-    uint64_t u_flags = spin_lock_irq(&g_tty_lock);
-    return nap(&p->shown.writable,
-               pipe_room(&p->shown) > 0 || t->b_hung, u_flags);
+    return &pty_of(t)->shown.writable;
 }
 
 static void pty_size(struct tty *t, struct winsize *p_size)
@@ -210,11 +196,10 @@ static int64_t pty_may_open(struct tty *t)
 static const struct tty_end pty_end = {
     .take = pty_take,
     .flush = pty_flush,
-    .wait = pty_wait,
-    .poll = pty_poll,
+    .typed_queue = pty_typed_queue,
     .put = pty_put,
     .room = pty_room,
-    .wait_room = pty_wait_room,
+    .room_queue = pty_room_queue,
     .size = pty_size,
     .resize = pty_resize,
     .attach = pty_attach,

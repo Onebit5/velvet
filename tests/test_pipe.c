@@ -78,6 +78,9 @@ void waitq_enqueue(struct waitq *q)
 {
     (void)q;
 }
+void wait_end(void)
+{
+}
 void waitq_wake_all(struct waitq *q)
 {
     s_p_woken = q;

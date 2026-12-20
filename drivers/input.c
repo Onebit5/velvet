@@ -12,7 +12,6 @@
 #include <velvet/tty.h>
 #include <velvet/console.h>
 #include <velvet/thread.h>
-#include <velvet/process.h>
 
 /*
  * one ring per console, and that is not tidiness, it is the only
@@ -149,40 +148,4 @@ void input_flush(unsigned u_console)
 struct waitq *input_queue(unsigned u_console)
 {
     return &ring_of(u_console)->waiters;
-}
-
-bool input_wait(unsigned u_console)
-{
-    struct ring *r = ring_of(u_console);
-    struct thread *p_me = sched_current();
-    int i_tid = (p_me != NULL) ? p_me->i_tid : 0;
-
-    for (;;) {
-        uint64_t flags = spin_lock_irq(&input_lock);
-        if (r->tail != r->head) {
-            spin_unlock_irq(&input_lock, flags);
-            return true;
-        }
-
-        /*
-         * nothing there and a signal waiting, which is what woke a
-         * reader that had no key: the wait ends with no key taken, so
-         * the next one typed is there for whoever reads next
-         */
-        if (i_tid != 0 && process_interrupt_pending(i_tid)) {
-            spin_unlock_irq(&input_lock, flags);
-            return false;
-        }
-
-        /*
-         * on the queue while the lock is still held, so a key arriving
-         * the instant it is let go finds this thread on it, which is what
-         * closes the gap between looking and sleeping
-         */
-        waitq_enqueue(&r->waiters);
-        spin_unlock_irq(&input_lock, flags);
-
-        /* and only now stop running. */
-        waitq_sleep();
-    }
 }

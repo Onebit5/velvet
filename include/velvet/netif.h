@@ -108,6 +108,13 @@ size_t net_socket_pending(int i_owner, int i_handle);
 struct waitq;
 struct waitq *net_queue(int i_handle);
 
+/*
+ * the queue woken when the stack comes to have what a socket may be
+ * waiting for it to have: an address learned, and a connection's slot
+ * free again
+ */
+struct waitq *net_stack_queue(void);
+
 /* handles are offset by TCP_HANDLE_BASE so that one number space serves both kinds. */
 #define TCP_HANDLE_BASE 64
 
@@ -138,6 +145,9 @@ bool net_tcp_give(int i_owner, int i_handle, int i_new_owner);
 
 /* bytes received and not yet read, or -1 for a handle not the owner's */
 int64_t net_tcp_waiting(int i_owner, int i_handle);
+
+/* and room for bytes to send, or -1 the same way */
+int64_t net_tcp_room(int i_owner, int i_handle);
 
 /* the addresses and ports at either end */
 bool net_tcp_ends(int i_owner, int i_handle, ipv4 *p_local,

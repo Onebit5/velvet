@@ -39,6 +39,13 @@ ARCH_INLINE void cpu_relax(void)
 ARCH_INLINE void cpu_idle(void)
 {
 }
+ARCH_INLINE void cpu_idle_irq_on(void)
+{
+}
+ARCH_INLINE void cpu_kick(uint32_t u_cpu)
+{
+    (void)u_cpu;
+}
 ARCH_INLINE uint32_t cpu_id(void)
 {
     return 0;

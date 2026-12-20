@@ -29,6 +29,7 @@ void kprintf(const char *fmt, ...)
 #include <velvet/thread.h>
 #include <velvet/console.h>
 #include <velvet/sched.h>
+#include <velvet/process.h>
 
 /* the thread making the calls, and the process it is */
 static struct thread this_thread;
@@ -106,25 +107,40 @@ void input_flush(unsigned u_c)
 {
     s_arr_tail[u_c] = s_arr_head[u_c];
 }
-bool input_wait(unsigned u_c)
-{
-    return input_waiting(u_c);
-}
 static struct waitq s_arr_typed_at[VCONSOLE_COUNT];
 struct waitq *input_queue(unsigned u_c)
 {
     return &s_arr_typed_at[u_c];
 }
 
-/* a clock that moves only when a timed read sleeps on it */
+/*
+ * a clock that moves only when a timed read sleeps on it, and a sleep
+ * that is over at once, its whole time gone when it had a limit. nothing
+ * arrives while a reader waits, so one with no limit is ended by a
+ * signal, SIGINT to the caller, which the suite takes back after the read
+ */
 static uint64_t s_u_now;
+static uint64_t s_u_limit;
+static bool s_b_signalled;
 uint64_t pit_uptime_ms(void)
 {
     return s_u_now;
 }
-void sleep_ms(uint64_t u_ms)
+void wait_add(struct waitq *q, struct wait_entry *p_entry)
 {
-    s_u_now += u_ms;
+    (void)q; (void)p_entry;
+}
+void wait_timeout(uint64_t u_ms)
+{
+    s_u_limit = u_ms;
+}
+void wait_sleep(void)
+{
+    s_u_now += s_u_limit;
+    if (s_u_limit == 0) {
+        process_signal(sched_current()->pid, SIGINT);
+        s_b_signalled = true;
+    }
 }
 
 /* what the process table does to threads, recorded rather than done */
@@ -182,6 +198,10 @@ void kfree(void *p_ptr)
 void waitq_enqueue(struct waitq *p_q)
 {
     (void)p_q;
+}
+void wait_end(void)
+{
+    s_u_limit = 0;
 }
 void waitq_sleep(void)
 {
@@ -269,6 +289,13 @@ static void be(int i_pid, unsigned u_console)
 static int64_t rd(struct file *p_file, char *p_buf, size_t sz_len)
 {
     int64_t i_got = p_file->p_ops->read(p_file, p_buf, sz_len);
+    if (s_b_signalled) {
+        struct sigaction act;
+        uint64_t u_mask = 0;
+        struct signal_origin origin;
+        process_take_signal(this_thread.i_tid, NULL, &act, &u_mask, &origin);
+        s_b_signalled = false;
+    }
     if (i_got >= 0 && (size_t)i_got < sz_len) {
         p_buf[i_got] = '\0';
     }

@@ -59,6 +59,12 @@ struct percpu {
     struct thread *handoff;
 
     /*
+     * told there is a thread for it while idle, and not looked since:
+     * the next thread ready goes to another idle core, not this one again
+     */
+    bool b_kicked;
+
+    /*
      * what its ticks found it doing: a thread's work in ring 3, a
      * thread's in the kernel, or idle, which is the kernel too and
      * nobody's business, and how often it went from one thread to another
@@ -116,15 +122,31 @@ void sched_capture(struct kcapture *p_cap)
 }
 
 static void reap_dead(void);
+static void schedule(void);
+
+/*
+ * the lowest form of life in the system: anything that wants the core
+ * has it, and then a halt. the look is made with interrupts off, and
+ * they come back on with the halt, so a thread made ready after the look
+ * is one an interrupt made ready, this core's or another core's kick,
+ * and that interrupt ends the halt instead of coming before it. a look
+ * only at the tick kept a woken thread waiting out the idle quantum
+ */
+void sched_idle(void)
+{
+    for (;;) {
+        reap_dead();
+        spin_lock_irq(&sched_lock);
+        schedule();
+        spin_unlock(&sched_lock);
+        cpu_idle_irq_on();
+    }
+}
 
 static void idle_loop(void *arg)
 {
     (void)arg;
-    /* the lowest form of life in the system. */
-    for (;;) {
-        reap_dead();
-        cpu_idle();
-    }
+    sched_idle();
 }
 
 uint64_t sched_quantum_ms(void)
@@ -133,6 +155,7 @@ uint64_t sched_quantum_ms(void)
 }
 
 static void woken_on_time(void *p_arg);
+static void offer(struct thread *t);
 
 void sched_add(struct thread *t)
 {
@@ -147,6 +170,7 @@ void sched_add(struct thread *t)
     uint64_t flags = spin_lock_irq(&sched_lock);
     t->next = ring->next;
     ring->next = t;
+    offer(t);
     spin_unlock_irq(&sched_lock, flags);
 }
 
@@ -215,6 +239,7 @@ static void wake(struct thread *t)
     }
     if (t->state == THREAD_BLOCKED || t->state == THREAD_SLEEPING) {
         t->state = THREAD_READY;
+        offer(t);
     }
 }
 
@@ -245,6 +270,45 @@ static void hand_over(struct thread *t)
 {
     process_account(t->pid, &t->cpu);
     t->cpu = (struct cpu_usage){ 0 };
+}
+
+/*
+ * t, ready and on no core, told to an idle core that has not been told
+ * of another already, since it looks again only when an interrupt ends
+ * its halt. this core is passed over: if it is idle, it is back in its
+ * idle loop looking as soon as the caller is done. one ready while it
+ * is still getting off a core is offered once it is off. the lock is held
+ */
+static void offer(struct thread *t)
+{
+    if (t->state != THREAD_READY || t->stopped || t->on_cpu >= 0
+        || is_idle(t)) {
+        return;
+    }
+    for (unsigned u_cpu = 0; u_cpu < CPU_MAX; u_cpu++) {
+        struct percpu *p_cpu = &percpu[u_cpu];
+        if (u_cpu != cpu_id() && p_cpu->scheduling && !p_cpu->b_kicked
+            && p_cpu->running == p_cpu->idle) {
+            p_cpu->b_kicked = true;
+            cpu_kick(u_cpu);
+            return;
+        }
+    }
+}
+
+/*
+ * the other half of the handoff in schedule(): this core is running the
+ * thread it switched to, and the one it displaced is off the cpu now,
+ * for any core to take. the lock is held
+ */
+static void handed_off(void)
+{
+    struct thread *t = ME->handoff;
+    if (t != NULL) {
+        t->on_cpu = -1;
+        ME->handoff = NULL;
+        offer(t);
+    }
 }
 
 /* next in the ring who wants a cpu. */
@@ -283,6 +347,7 @@ static void schedule(void)
     struct thread *next = pick_next();
 
     ME->quantum_left = QUANTUM_TICKS;
+    ME->b_kicked = false;
 
     if (next == prev) {
         prev->state = THREAD_RUNNING;
@@ -332,24 +397,14 @@ static void schedule(void)
     switch_context(&prev->sp, &next->sp);
 
     /* the kernel is the thread that was switched to, back after however long. */
-    if (ME->handoff != NULL) {
-        ME->handoff->on_cpu = -1;
-        ME->handoff = NULL;
-    }
+    handed_off();
     /* and the kernel is `prev` again. everything above is somebody elses story */
 }
 
 /* the first thing a newly created thread does. */
 void sched_first_run(void)
 {
-    /*
-     * the other half of the handoff in schedule(): the kernel is the thread that
-     * was switched to, and the one the kernel displaced is off the cpu now
-     */
-    if (ME->handoff != NULL) {
-        ME->handoff->on_cpu = -1;
-        ME->handoff = NULL;
-    }
+    handed_off();
     spin_unlock(&sched_lock);
 }
 
@@ -508,6 +563,7 @@ void sched_set_stopped(int id, bool stopped)
         do {
             if (t->id == id) {
                 t->stopped = stopped;
+                offer(t);
                 break;
             }
             t = t->next;

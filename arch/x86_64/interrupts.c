@@ -242,6 +242,15 @@ static void interrupt_handle(struct pt_regs *f)
     }
 
     /*
+     * another core woke a thread while this one was idle. all it had to
+     * do was stop halting: the idle loop looks for work once this returns
+     */
+    if (f->vector == SMP_IPI_KICK) {
+        lapic_eoi();
+        return;
+    }
+
+    /*
      * an apic raises this when an interrupt is withdrawn before it can
      * be delivered. it gets no eoi, acknowledging one that never
      * happened puts the controller out of step

@@ -16,9 +16,6 @@
 #include <uapi/velvet/signal.h>
 #include <uapi/velvet/time.h>
 
-/* how long a wait for a signal sleeps between looks, at most */
-#define WAIT_SLICE_MS 1000
-
 int64_t sys_rt_sigaction(int i_sig, uint64_t u_act, uint64_t u_old,
                          uint64_t u_setsize)
 {
@@ -82,16 +79,21 @@ int64_t sys_rt_sigpending(uint64_t u_set, uint64_t u_setsize)
 }
 
 /*
- * sleep until a signal is there to be delivered. the wait ends early for
- * one, so the slice is only how often a wait that nothing ended looks
- * again
+ * sleep until a signal is there to be delivered, which is all that ends
+ * the wait: begun before each look, so one raised after the look wakes it
  */
 static void wait_for_signal(void)
 {
     int i_me = current_tid();
-    while (!process_interrupt_pending(i_me)) {
-        sleep_ms(WAIT_SLICE_MS);
-    }
+    bool b_wait;
+    do {
+        wait_begin();
+        b_wait = !process_interrupt_pending(i_me);
+        if (b_wait) {
+            wait_sleep();
+        }
+        wait_end();
+    } while (b_wait);
 }
 
 /*
@@ -156,26 +158,28 @@ int64_t sys_rt_sigtimedwait(uint64_t u_set, uint64_t u_info,
     process_unlock_slot(u_flags);
     process_set_mask(i_me, u_was & ~u_want, false);
 
+    /*
+     * one of the set raised with the set let through is a signal pending
+     * like any other, and wakes the wait as any does
+     */
     struct signal_origin origin;
     int64_t i_result;
-    for (;;) {
-        int i_sig = process_take_from(i_me, u_want, &origin);
-        if (i_sig != 0) {
-            i_result = i_sig;
-            break;
-        }
+    do {
+        wait_begin();
         uint64_t u_now = pit_uptime_ms();
-        if (u_now >= u_deadline) {
-            i_result = -EAGAIN;
-            break;
+        int i_sig = process_take_from(i_me, u_want, &origin);
+        i_result = (i_sig != 0) ? i_sig
+                 : (u_now >= u_deadline) ? -EAGAIN
+                 : process_interrupt_pending(i_me) ? -EINTR
+                 : 0;
+        if (i_result == 0) {
+            if (u_deadline != UINT64_MAX) {
+                wait_timeout(u_deadline - u_now);
+            }
+            wait_sleep();
         }
-        if (process_interrupt_pending(i_me)) {
-            i_result = -EINTR;
-            break;
-        }
-        uint64_t u_left = u_deadline - u_now;
-        sleep_ms(u_left < WAIT_SLICE_MS ? u_left : WAIT_SLICE_MS);
-    }
+        wait_end();
+    } while (i_result == 0);
 
     process_set_mask(i_me, u_was, false);
 

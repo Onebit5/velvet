@@ -57,6 +57,15 @@ exactly as badly as it sounds. the other cores are woken by
 ``arch/x86_64/trampoline.asm`` in real mode; see `the x86 parts
 <arch.rst>`_.
 
+an idle core halts until an interrupt comes, and looks for work after
+every one: the run queue under the lock with interrupts off, and when
+nothing wants the core, the halt with interrupts coming back on in one
+go (``cpu_idle_irq_on()``), so a thread made ready after the look, which
+an interrupt made ready, ends the halt. a thread made ready is offered
+to an idle core, which another core kicks out of its halt to look again
+(``cpu_kick()``). until 0.4.12 an idle core looked only when its quantum
+ran out, up to 50 ms after the thread was woken.
+
 the context switch
 ~~~~~~~~~~~~~~~~~~
 
@@ -117,6 +126,23 @@ a signal: begun only by the sleep, a signal raised between that look and
 the sleep would wake a thread in no wait, which keeps nothing, and the
 sleep would never end. a poll asked about no descriptors at all, and
 with no time limit, is that wait.
+
+every wait is made in that order: on its queues, a look, for what it
+waits for and for a signal, then the sleep, then the end. whatever comes
+after the look wakes the wait, so the sleep does not happen, and
+whatever came before it is seen. a caller that looked first and went on
+its queue after lost what came in between, a signal above all, until
+something else woke it.
+
+a process has a queue of its own, ``process_news()``, kept beside the
+process table rather than in it, since a slot is cleared whole when it
+is used again. its threads wait on it for news: ``wait4`` for a child
+that ended, stopped or was continued, a vfork's parent for its child to
+be done with the program they share, and an exec for the process's other
+threads to end. whatever changes one of those wakes it, whether or not a
+signal is sent for it: a stop the parent asked not to hear of is still
+one ``wait4`` reports, and a SIGCHLD left to its default is dropped as
+it is raised.
 
 timers
 ------
@@ -867,6 +893,10 @@ ready, goes to sleep, or stops existing.
 
 ``bool sched_join(unsigned cpu, const char *idle_name);``
     a core other than the first, joining the scheduler.
+
+``void sched_idle(void);``
+    the idle loop, which a core that joined runs from then on, standing on
+    the idle thread it joined with.
 
 ``size_t sched_cores_scheduling(void);``
     how many cores are actually taking work

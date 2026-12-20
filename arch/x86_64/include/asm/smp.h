@@ -106,6 +106,12 @@ uint32_t smp_this_cpu(void);
 #define SMP_IPI_TLB 0x41
 
 /*
+ * and the one it interrupts an idle core on, to look again for work: a
+ * thread woken while that core sleeps in hlt waits for its tick otherwise
+ */
+#define SMP_IPI_KICK 0x42
+
+/*
  * every other core has its own cached translations, and nothing in the
  * hardware tells it when this one changes a page table. so it has to be
  * told: an interrupt to each, and a wait until every one has answered.
@@ -119,6 +125,9 @@ void smp_tlb_shootdown(void);
 
 /* the handler, called from the interrupt dispatcher */
 void smp_tlb_ipi(void);
+
+/* core u_cpu interrupted, which ends a hlt it is in. nothing for no core */
+void smp_kick(uint32_t u_cpu);
 
 /*
  * and the same answer, from a core with interrupts off that is spinning

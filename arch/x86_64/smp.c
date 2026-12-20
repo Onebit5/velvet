@@ -165,14 +165,13 @@ void smp_ap_entry(struct cpu *me)
     lapic_timer_start(SMP_TICK_HZ, me->timer_ticks_per_second);
 
     /*
-     * and let the world in. everything from here is ordinary: the timer
-     * arrives, the scheduler picks something, and this core starts doing
-     * the same work as any other
+     * and the idle loop, which lets the world in as it first halts.
+     * everything from here is ordinary: the timer arrives, the scheduler
+     * picks something, and this core does the same work as any other. a
+     * halt of its own here looked for work only when the tick found the
+     * idle quantum used up, and never heard another core's kick
      */
-    __asm__ volatile ("sti");
-    for (;;) {
-        __asm__ volatile ("hlt");
-    }
+    sched_idle();
 }
 
 
@@ -214,6 +213,13 @@ void smp_tlb_ipi(void)
 {
     answer();
     lapic_eoi();
+}
+
+void smp_kick(uint32_t u_cpu)
+{
+    if (u_cpu < cpu_count && cpus[u_cpu].online && lapic_available()) {
+        lapic_send_ipi(cpus[u_cpu].apic_id, SMP_IPI_KICK);
+    }
 }
 
 void smp_tlb_poll(void)

@@ -181,6 +181,19 @@ static struct waitq s_arr_conn_queues[TCP_CONN_MAX];
 static struct waitq s_arr_socket_queues[SOCKET_MAX];
 static struct waitq s_arr_ping_queues[SOCKET_MAX];
 
+/*
+ * and the stack's own, woken when it comes to have what a socket may be
+ * waiting for it to have: an address learned, which a datagram for that
+ * next hop waits for, and a connection's slot free again, which a
+ * listener that found none waits for
+ */
+static struct waitq s_stack_queue;
+
+struct waitq *net_stack_queue(void)
+{
+    return &s_stack_queue;
+}
+
 struct waitq *net_queue(int i_handle)
 {
     if (i_handle >= TCP_HANDLE_BASE) {
@@ -220,6 +233,9 @@ static void wake_if_moved(const struct tcp_conn *c, struct seen was)
         || now.sz_in != was.sz_in || now.sz_room != was.sz_room) {
         waitq_wake_all(&s_arr_conn_queues[c - conns]);
     }
+    if (now.e_state == TCP_CLOSED && was.e_state != TCP_CLOSED) {
+        waitq_wake_all(&s_stack_queue);
+    }
 }
 
 /* one buffer for building segments, on the poll thread */
@@ -254,6 +270,8 @@ static struct tcp_conn *find_conn(ipv4 from, uint16_t from_port,
      */
     return listening;
 }
+
+static void net_wake(void);
 
 static void got_tcp(ipv4 from, ipv4 to, const uint8_t *p, size_t len)
 {
@@ -291,6 +309,14 @@ static void got_tcp(ipv4 from, ipv4 to, const uint8_t *p, size_t len)
     struct seen was = seen_of(c);
     tcp_input(c, &seg, p + seg.payload_at, pit_uptime_ms());
     wake_if_moved(c, was);
+
+    /*
+     * and the thread that sends told to look again: a segment in may
+     * leave its connection something to answer, and one from this
+     * machine's own address comes in during that thread's pass, sending,
+     * which may have gone by the connection that has to answer already
+     */
+    net_wake();
 }
 
 /* give every connection its chance to speak. */
@@ -394,6 +420,11 @@ static struct tcp_conn *owned(int owner, int handle)
     return c->owner == owner ? c : NULL;
 }
 
+/*
+ * a connection given something to send, by its owner: the syn, bytes or
+ * the fin. only the stack's thread sends, and it is told to look now
+ * rather than at its next frame or its fallback, half a second off
+ */
 int net_tcp_open(int owner, ipv4 to, uint16_t port)
 {
     int i = net_tcp_connect(to, port);
@@ -401,6 +432,7 @@ int net_tcp_open(int owner, ipv4 to, uint16_t port)
         return -1;
     }
     conns[i].owner = owner;
+    net_wake();
     return TCP_HANDLE_BASE + i;
 }
 
@@ -426,6 +458,9 @@ int64_t net_tcp_send(int owner, int handle, const void *data, size_t len)
 
     if (n == 0 && c->state != TCP_ESTABLISHED && c->state != TCP_CLOSE_WAIT) {
         return -1;      /* not a full buffer, there is no connection */
+    }
+    if (n > 0) {
+        net_wake();
     }
     return (int64_t)n;
 }
@@ -460,6 +495,7 @@ bool net_tcp_shut(int owner, int handle)
     tcp_close(c);
     wake_if_moved(c, was);
     spin_unlock_irq(&net_lock, flags);
+    net_wake();
     return true;
 }
 
@@ -472,6 +508,15 @@ bool net_tcp_give(int i_owner, int i_handle, int i_new_owner)
     }
     spin_unlock_irq(&net_lock, u_flags);
     return p_conn != NULL;
+}
+
+int64_t net_tcp_room(int i_owner, int i_handle)
+{
+    uint64_t u_flags = spin_lock_irq(&net_lock);
+    struct tcp_conn *p_conn = owned(i_owner, i_handle);
+    int64_t i_room = (p_conn != NULL) ? (int64_t)tcp_writable(p_conn) : -1;
+    spin_unlock_irq(&net_lock, u_flags);
+    return i_room;
 }
 
 int64_t net_tcp_waiting(int i_owner, int i_handle)
@@ -718,6 +763,7 @@ static void got_arp(const uint8_t *p, size_t len)
     uint64_t flags = spin_lock_irq(&net_lock);
     arp_learn(&cache, a.sender_ip, &a.sender_mac, pit_uptime_ms());
     spin_unlock_irq(&net_lock, flags);
+    waitq_wake_all(&s_stack_queue);
 
     if (a.op == ARP_REQUEST && my_ip != 0 && a.target_ip == my_ip) {
         uint8_t reply[ARP_PACKET_LEN];
@@ -840,7 +886,10 @@ void net_receive(const uint8_t *frame, size_t len)
 /* which thread drains the card, so the interrupt has somebody to wake */
 static int poll_tid = -1;
 
-/* called from the card's interrupt handler, and therefore allowed to do almost nothing. */
+/*
+ * called from the card's interrupt handler, and therefore allowed to do
+ * almost nothing, and by whatever leaves a connection something to send
+ */
 static void net_wake(void)
 {
     if (poll_tid >= 0) {

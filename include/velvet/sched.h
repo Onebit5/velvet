@@ -85,6 +85,12 @@ void sched_first_run(void);
 
 bool sched_join(unsigned cpu, const char *idle_name);
 
+/*
+ * the idle loop, which a core that joined runs from then on, standing on
+ * the idle thread it joined with. interrupts come on as it first halts
+ */
+void sched_idle(void) __attribute__((noreturn));
+
 /* which core a thread is on, or -1 if it is not running anywhere */
 int sched_thread_cpu(const struct thread *t);
 

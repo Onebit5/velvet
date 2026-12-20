@@ -24,9 +24,6 @@
 #include <uapi/velvet/time.h>
 #include <uapi/velvet/uio.h>
 
-/* how long a wait sleeps between looks */
-#define SLICE_MS 10
-
 /* how long a datagram waits for its next hop's address before giving up */
 #define RESOLVE_MS 1000
 
@@ -91,26 +88,44 @@ static struct file *sock_file(int i_fd, int64_t *p_why)
     return p_file;
 }
 
+static uint32_t sock_poll(struct file *p_file, struct poll_table *p_table);
+
 /*
- * one more look's worth of waiting: 0 to look again, or why to stop: a
- * socket that may not wait, the caller's time up, or a signal
+ * the caller asleep until the socket may have changed, and 0 to look
+ * again, or why to stop: a socket that may not wait, the caller's time
+ * up, or a signal. it goes on the queues the stack wakes for the socket,
+ * its handle's, or the stack's own for one with no handle, and the one
+ * the socket taking another handle wakes, and then the socket is looked
+ * at again, since the caller's look came before any of that: a sleep
+ * unless something in u_events is there by now. a caller already in a
+ * wait, on a queue of its own, has that wait ended here too
  */
-static int64_t wait_more(const struct file *p_file, int i_flags,
-                         uint64_t u_deadline)
+static int64_t wait_more(struct file *p_file, int i_flags,
+                         uint64_t u_deadline, uint32_t u_events)
 {
-    if ((p_file->u_flags & O_NONBLOCK) || (i_flags & MSG_DONTWAIT)) {
-        return -EAGAIN;
-    }
+    struct sock *p_sock = p_file->p_private;
+    struct wait_entry arr_on[2];
     uint64_t u_now = pit_uptime_ms();
-    if (u_now >= u_deadline) {
-        return -EAGAIN;
+    int64_t i_why = 0;
+    if ((p_file->u_flags & O_NONBLOCK) || (i_flags & MSG_DONTWAIT)
+        || u_now >= u_deadline) {
+        i_why = -EAGAIN;
+    } else {
+        wait_add(&p_sock->rehandled, &arr_on[0]);
+        wait_add((p_sock->i_handle >= 0) ? net_queue(p_sock->i_handle)
+                                         : net_stack_queue(), &arr_on[1]);
+        if (u_deadline != UINT64_MAX) {
+            wait_timeout(u_deadline - u_now);
+        }
+        if (process_interrupt_pending(current_tid())) {
+            i_why = -ERESTARTSYS;
+        } else if (!(sock_poll(p_file, NULL)
+                     & (u_events | POLLERR | POLLHUP))) {
+            wait_sleep();
+        }
     }
-    if (process_interrupt_pending(current_tid())) {
-        return -ERESTARTSYS;
-    }
-    uint64_t u_left = u_deadline - u_now;
-    sleep_ms(u_left < SLICE_MS ? u_left : SLICE_MS);
-    return 0;
+    wait_end();
+    return i_why;
 }
 
 /* the stack's handle for a socket from now on, and a poll told to look */
@@ -118,6 +133,18 @@ static void take_handle(struct sock *p_sock, int i_handle)
 {
     p_sock->i_handle = i_handle;
     waitq_wake_all(&p_sock->rehandled);
+}
+
+/*
+ * a listener's entry, taken again when it has none: the one it had
+ * became the connection accept handed on, or was reset, and with every
+ * slot taken there was none to have then
+ */
+static void serve(struct sock *p_sock)
+{
+    if (p_sock->b_listening && p_sock->i_handle < 0) {
+        take_handle(p_sock, net_tcp_serve(p_sock->i_owner, p_sock->u_port));
+    }
 }
 
 static uint64_t deadline_after(uint64_t u_ms)
@@ -230,14 +257,22 @@ static int64_t send_datagram(struct file *p_file, struct sock *p_sock,
             return i_why;
         }
     }
+    /*
+     * on the stack's queue before each try, which is the look: an
+     * address learned after a try that did not know it wakes the wait.
+     * nothing on the socket itself ends it
+     */
     uint64_t u_deadline = pit_uptime_ms() + RESOLVE_MS;
     for (;;) {
+        struct wait_entry on_stack;
+        wait_add(net_stack_queue(), &on_stack);
         if (net_socket_send(p_sock->i_owner, p_sock->i_handle, u_to,
                             u_to_port, p_data, sz_len)) {
+            wait_end();
             return (int64_t)sz_len;
         }
         int64_t i_why = wait_more(p_file, i_flags & ~MSG_DONTWAIT,
-                                  u_deadline);
+                                  u_deadline, 0);
         if (i_why == -EAGAIN) {
             return -EHOSTUNREACH;
         }
@@ -272,7 +307,7 @@ static int64_t send_stream(struct file *p_file, struct sock *p_sock,
         if (i_sent > 0) {
             continue;
         }
-        int64_t i_why = wait_more(p_file, i_flags, u_deadline);
+        int64_t i_why = wait_more(p_file, i_flags, u_deadline, POLLOUT);
         if (i_why < 0) {
             return (sz_done > 0) ? (int64_t)sz_done : i_why;
         }
@@ -340,7 +375,7 @@ static int64_t recv_any(struct file *p_file, void *p_buf, size_t sz_len,
                 return i_got;
             }
         }
-        int64_t i_why = wait_more(p_file, i_flags, u_deadline);
+        int64_t i_why = wait_more(p_file, i_flags, u_deadline, POLLIN);
         if (i_why < 0) {
             return i_why;
         }
@@ -372,33 +407,38 @@ static bool connected(int i_state)
 static uint32_t sock_poll(struct file *p_file, struct poll_table *p_table)
 {
     struct sock *p_sock = p_file->p_private;
+    serve(p_sock);
     poll_wait(p_file, &p_sock->rehandled, p_table);
-    if (p_sock->i_handle >= 0) {
-        poll_wait(p_file, net_queue(p_sock->i_handle), p_table);
-    }
+    poll_wait(p_file, (p_sock->i_handle >= 0) ? net_queue(p_sock->i_handle)
+                                              : net_stack_queue(), p_table);
     if (p_sock->i_type == SOCK_DGRAM) {
         bool b_in = p_sock->i_handle >= 0
                     && net_socket_pending(p_sock->i_owner,
                                           p_sock->i_handle) > 0;
         return POLLOUT | (b_in ? POLLIN : 0);
     }
-    if (p_sock->i_handle < 0) {
-        return POLLOUT | POLLHUP;
-    }
-    int i_state = net_tcp_state(p_sock->i_owner, p_sock->i_handle);
+    int i_state = (p_sock->i_handle >= 0)
+                  ? net_tcp_state(p_sock->i_owner, p_sock->i_handle) : -1;
     if (p_sock->b_listening) {
         return connected(i_state) ? POLLIN : 0;
     }
+    if (p_sock->i_handle < 0) {
+        return POLLOUT | POLLHUP;
+    }
+
+    /* room to write is a stream's POLLOUT, not only a connection */
+    uint32_t u_out = (net_tcp_room(p_sock->i_owner, p_sock->i_handle) > 0)
+                     ? POLLOUT : 0;
     switch (i_state) {
     case TCP_SYN_SENT:
     case TCP_SYN_RECEIVED:
         return 0;
     case TCP_ESTABLISHED:
-        return POLLOUT
+        return u_out
                | (net_tcp_waiting(p_sock->i_owner, p_sock->i_handle) > 0
                   ? POLLIN : 0);
     case TCP_CLOSE_WAIT:
-        return POLLIN | POLLOUT;
+        return POLLIN | u_out;
     default:
         return POLLIN | POLLHUP
                | (net_tcp_error(p_sock->i_owner, p_sock->i_handle) != 0
@@ -588,10 +628,7 @@ int64_t sys_accept4(int i_fd, uint64_t u_addr, uint64_t u_len, int i_flags)
     uint64_t u_deadline = deadline_after(p_sock->u_rcvtimeo_ms);
     int64_t i_result;
     for (;;) {
-        if (p_sock->i_handle < 0) {
-            take_handle(p_sock,
-                        net_tcp_serve(p_sock->i_owner, p_sock->u_port));
-        }
+        serve(p_sock);
         int i_state = (p_sock->i_handle >= 0)
                       ? net_tcp_state(p_sock->i_owner, p_sock->i_handle) : -1;
         if (connected(i_state)) {
@@ -624,7 +661,7 @@ int64_t sys_accept4(int i_fd, uint64_t u_addr, uint64_t u_len, int i_flags)
             /* reset before it was taken: listen again and keep waiting */
             take_handle(p_sock, -1);
         }
-        i_result = wait_more(p_file, 0, u_deadline);
+        i_result = wait_more(p_file, 0, u_deadline, POLLIN);
         if (i_result < 0) {
             break;
         }
@@ -682,7 +719,7 @@ int64_t sys_connect(int i_fd, uint64_t u_addr, uint32_t u_len)
                 i_why = (i_errno != 0) ? -i_errno : -ECONNREFUSED;
                 break;
             }
-            i_why = wait_more(p_file, 0, UINT64_MAX);
+            i_why = wait_more(p_file, 0, UINT64_MAX, POLLOUT);
             if (i_why == -EAGAIN) {
                 i_why = -EALREADY;
             } else if (i_why == -ERESTARTSYS) {
