@@ -36,8 +36,8 @@ extern struct spinlock g_tty_lock;
  * what a terminal sits between: where what is typed at it comes from,
  * and where what it shows goes. the discipline in the middle is the same
  * for every terminal, and these are all that make one a console's or a
- * pty's. all but wait, wait_room, poll and detach are called with the
- * lock held, and one left NULL is a thing the end does not do
+ * pty's. all but the two queues and detach are called with the lock
+ * held, and one left NULL is a thing the end does not do
  */
 struct tty_end {
     /* the next byte typed and not yet taken, or -1 for none */
@@ -45,22 +45,16 @@ struct tty_end {
     /* every byte typed and not yet taken, thrown away */
     void (*flush)(struct tty *t);
     /*
-     * sleep until a byte may have been typed: true, or false when a
-     * signal for the caller ended the wait first
+     * the queue a byte typed wakes, which a read waiting for one and a
+     * poll of the terminal wait on. every end has one
      */
-    bool (*wait)(struct tty *t);
+    struct waitq *(*typed_queue)(struct tty *t);
     /* bytes shown, as the discipline left them: what does not fit is lost */
     void (*put)(struct tty *t, const char *p_bytes, size_t sz_len);
     /* how many put would take now. NULL for an end that is never full */
     size_t (*room)(struct tty *t);
-    /* and sleep until it may take more: false for a signal */
-    bool (*wait_room)(struct tty *t);
-    /*
-     * a poll of the terminal, put by poll_wait on the queues a byte
-     * typed and room for more to be shown come by. every end has one
-     */
-    void (*poll)(struct tty *t, struct file *p_file,
-                 struct poll_table *p_table);
+    /* and the queue room to take more wakes, for an end that can be full */
+    struct waitq *(*room_queue)(struct tty *t);
     /* how big the far side says the terminal is */
     void (*size)(struct tty *t, struct winsize *p_size);
     /* a size for it, which is the far side's to say: whether that changed */

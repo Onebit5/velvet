@@ -49,13 +49,9 @@ bool input_waiting(unsigned u_console);
 void input_flush(unsigned u_console);
 
 /*
- * sleep until a byte is waiting there, which costs nothing until an irq
- * wakes the thread: true, or false when a signal for the caller's
- * process ended the wait first
+ * the queue a byte typed at a console wakes, which a read of its
+ * terminal waiting for one, and a poll of it, wait on
  */
-bool input_wait(unsigned u_console);
-
-/* the queue a byte typed at a console wakes, which a poll of it waits on */
 struct waitq *input_queue(unsigned u_console);
 
 #endif

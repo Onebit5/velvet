@@ -27,9 +27,6 @@
 
 #include "tty_end.h"
 
-/* how long a timed raw read sleeps between looks */
-#define TTY_SLICE_MS 10
-
 /* how much of a write is put through, and shown, under one hold of the lock */
 #define TTY_CHUNK 256
 
@@ -161,15 +158,9 @@ static void console_flush(struct tty *t)
     input_flush(t->u_console);
 }
 
-static bool console_wait(struct tty *t)
+static struct waitq *console_typed_queue(struct tty *t)
 {
-    return input_wait(t->u_console);
-}
-
-static void console_poll(struct tty *t, struct file *p_file,
-                         struct poll_table *p_table)
-{
-    poll_wait(p_file, input_queue(t->u_console), p_table);
+    return input_queue(t->u_console);
 }
 
 /*
@@ -267,8 +258,7 @@ static void console_size_of(struct tty *t, struct winsize *p_size)
 static const struct tty_end console_end = {
     .take = console_take,
     .flush = console_flush,
-    .wait = console_wait,
-    .poll = console_poll,
+    .typed_queue = console_typed_queue,
     .put = console_put,
     .size = console_size_of,
 };
@@ -544,7 +534,10 @@ static int64_t may_change(struct tty *t)
  * a read: one line when canonical, and otherwise as VMIN and VTIME say,
  * MIN bytes with no time limit, whatever there is with neither, or what
  * arrives before TIME tenths of a second have passed, since the call or
- * since the last byte when MIN is set too
+ * since the last byte when MIN is set too. every look is made on the
+ * queues a byte typed and a change of modes or a hangup wake, so what
+ * comes after it ends the sleep that follows, with TIME's end as the
+ * wait's own when it has one
  */
 static int64_t tty_read(struct file *p_file, void *p_buf, size_t sz_len)
 {
@@ -558,11 +551,14 @@ static int64_t tty_read(struct file *p_file, void *p_buf, size_t sz_len)
     size_t sz_seen = 0;
 
     for (;;) {
+        struct wait_entry arr_on[2];
+        wait_add(&t->changed, &arr_on[0]);
+        wait_add(t->p_end->typed_queue(t), &arr_on[1]);
         tty_drain(t);
         uint64_t u_now = pit_uptime_ms();
         uint64_t u_flags = spin_lock_irq(&g_tty_lock);
         int64_t i_got = -1;
-        bool b_timed = false;
+        uint64_t u_due = 0;         /* when TIME is up, 0 for no TIME */
         if (t->b_hung) {
             i_got = 0;
         } else if (t->termios.c_lflag & ICANON) {
@@ -575,29 +571,32 @@ static int64_t tty_read(struct file *p_file, void *p_buf, size_t sz_len)
                 u_last = u_now;
             }
             uint64_t u_since = (sz_min == 0) ? u_start : u_last;
-            b_timed = u_time != 0 && (sz_min == 0 || t->sz_ready > 0);
+            bool b_timed = u_time != 0 && (sz_min == 0 || t->sz_ready > 0);
+            u_due = b_timed ? u_since + u_time : 0;
             size_t sz_want = (sz_min < sz_len) ? sz_min : sz_len;
             if ((t->sz_ready >= sz_want && t->sz_ready > 0)
                 || (sz_min == 0 && u_time == 0)
-                || (b_timed && u_now - u_since >= u_time)) {
+                || (b_timed && u_now >= u_due)) {
                 i_got = take_ready(t, p_buf, sz_len);
                 i_got = (i_got < 0) ? 0 : i_got;
             }
         }
         spin_unlock_irq(&g_tty_lock, u_flags);
+        bool b_nonblock = (p_file->u_flags & O_NONBLOCK) != 0;
+        bool b_wait = i_got < 0 && !b_nonblock
+                      && !process_interrupt_pending(current_tid());
+        if (b_wait) {
+            if (u_due != 0) {
+                wait_timeout(u_due - u_now);
+            }
+            wait_sleep();
+        }
+        wait_end();
         if (i_got >= 0) {
             return i_got;
         }
-        if (p_file->u_flags & O_NONBLOCK) {
-            return -EAGAIN;
-        }
-        if (b_timed) {
-            if (process_interrupt_pending(current_tid())) {
-                return -ERESTARTSYS;
-            }
-            sleep_ms(TTY_SLICE_MS);
-        } else if (!t->p_end->wait(t)) {
-            return -ERESTARTSYS;
+        if (!b_wait) {
+            return b_nonblock ? -EAGAIN : -ERESTARTSYS;
         }
     }
 }
@@ -644,7 +643,24 @@ static int64_t tty_write(struct file *p_file, const void *p_buf,
         if (p_file->u_flags & O_NONBLOCK) {
             return (sz_done > 0) ? (int64_t)sz_done : -EAGAIN;
         }
-        if (!t->p_end->wait_room(t)) {
+
+        /*
+         * full, which only an end with room can be: on the queues room
+         * and a hangup come by, then a look again, so either coming
+         * after the first look ends the sleep
+         */
+        struct wait_entry arr_on[2];
+        wait_add(&t->changed, &arr_on[0]);
+        wait_add(t->p_end->room_queue(t), &arr_on[1]);
+        u_flags = spin_lock_irq(&g_tty_lock);
+        bool b_full = !t->b_hung && t->p_end->room(t) == 0;
+        spin_unlock_irq(&g_tty_lock, u_flags);
+        bool b_signal = b_full && process_interrupt_pending(current_tid());
+        if (b_full && !b_signal) {
+            wait_sleep();
+        }
+        wait_end();
+        if (b_signal) {
             return (sz_done > 0) ? (int64_t)sz_done : -ERESTARTSYS;
         }
     }
@@ -675,7 +691,10 @@ static uint32_t tty_poll(struct file *p_file, struct poll_table *p_table)
 {
     struct tty *t = p_file->p_private;
     poll_wait(p_file, &t->changed, p_table);
-    t->p_end->poll(t, p_file, p_table);
+    poll_wait(p_file, t->p_end->typed_queue(t), p_table);
+    if (t->p_end->room_queue != NULL) {
+        poll_wait(p_file, t->p_end->room_queue(t), p_table);
+    }
     tty_drain(t);
     uint64_t u_flags = spin_lock_irq(&g_tty_lock);
     uint32_t u_mask = (readable(t) ? POLLIN : 0)
