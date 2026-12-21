@@ -96,7 +96,8 @@ void file_get(struct file *p_file);
 
 /*
  * a file put at the caller's lowest free descriptor below its limit,
- * keeping the reference: which, or -EMFILE with the file let go of
+ * keeping the reference: which, or -EMFILE, or -ENOMEM for no memory to
+ * grow the caller's table by, with the file let go of
  */
 int64_t install_fd(struct file *p_file, bool b_cloexec);
 

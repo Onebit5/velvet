@@ -368,7 +368,7 @@ static void show_status(const struct proc_ref *p_ref)
             v->i_pid, v->i_tid, v->i_ppid);
     kprintf("Uid:\t%d\t%d\t%d\t%d\nGid:\t%d\t%d\t%d\t%d\nFDSize:\t%d\n",
             v->i_uid, v->i_uid, v->i_uid, v->i_uid, v->i_gid, v->i_gid,
-            v->i_gid, v->i_gid, MAX_FDS);
+            v->i_gid, v->i_gid, v->i_fd_room);
     kprintf("Groups:\t");
     for (int i_at = 0; i_at < v->i_groups; i_at++) {
         kprintf((i_at == 0) ? "%d" : " %d", v->arr_groups[i_at]);

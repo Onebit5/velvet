@@ -195,6 +195,7 @@ bool process_view(int i_pid, int i_tid, struct process_view *p_out)
     p_out->u_umask = 022;
     p_out->sz_threads = 2;
     p_out->sz_fds = 3;
+    p_out->i_fd_room = 64;
     p_out->u_started_ms = 1500;
     p_out->u_pending = SIGNAL_BIT(SIGUSR1);
     p_out->u_shared = SIGNAL_BIT(SIGCHLD);

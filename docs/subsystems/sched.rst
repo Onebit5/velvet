@@ -557,18 +557,24 @@ to the process rather than to a thread or to the program.
 what follows is what each call takes and gives back, and what each field of
 the table means.
 
-``#define MAX_FDS         64``
-    how many descriptors one process has.
+``#define FDS_FIRST       64``
+    how many descriptors a process has room for in its own slot, which
+    is as many as most ever open. ``FDS_SOFT`` (1024) and ``FDS_HARD``
+    (4096) are the RLIMIT_NOFILE a process the kernel starts is given,
+    and ``FDS_MOST`` (1048576) the most root may raise it to.
 
 ``#define PROCESS_KILLED  (-1)``
     what the kernel records when a process was killed rather than choosing to go
 
-``struct file *fds[MAX_FDS];``
-    what each descriptor is open on, NULL for one that is not. the file is
-    shared with whatever descriptors were duplicated or forked from this one.
-
-``uint64_t u_cloexec;``
-    bit n: descriptor n closes when the process runs another program.
+``struct fd_table fds;``
+    what each descriptor is open on, NULL for one that is not, and a bit
+    each for those that close when the process runs another program. the
+    file is shared with whatever descriptors were duplicated or forked
+    from this one. the table starts as ``arr_first_files`` and
+    ``u_first_cloexec``, in the slot, and moves to one off the heap the
+    next power of two past a descriptor wanted beyond its room, never past
+    the limit. a forked child gets room for the highest its parent has
+    open, and an ended process's table goes back to the slot's.
 
 ``int      pgid;``
     which job this belongs to.

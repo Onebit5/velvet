@@ -249,7 +249,7 @@ int64_t sys_ppoll(uint64_t u_fds, uint64_t u_count, uint64_t u_timeout,
                   uint64_t u_mask, uint64_t u_masksize)
 {
     uint64_t u_deadline;
-    if (u_count > MAX_FDS * 4) {
+    if (u_count > FDS_FIRST * 4) {
         return -EINVAL;
     }
     int64_t i_why = deadline_of(u_timeout, &u_deadline);
@@ -283,7 +283,7 @@ int64_t sys_poll(uint64_t u_fds, uint64_t u_count, int i_timeout_ms)
 {
     uint64_t u_deadline = (i_timeout_ms < 0) ? UINT64_MAX
                           : pit_uptime_ms() + (uint64_t)i_timeout_ms;
-    if (u_count > MAX_FDS * 4) {
+    if (u_count > FDS_FIRST * 4) {
         return -EINVAL;
     }
     size_t sz_bytes = (size_t)u_count * sizeof(struct pollfd);
@@ -302,7 +302,7 @@ int64_t sys_poll(uint64_t u_fds, uint64_t u_count, int i_timeout_ms)
 }
 
 /* the three sets of select, a bit per descriptor */
-#define SET_WORDS ((MAX_FDS + 63) / 64)
+#define SET_WORDS ((FDS_FIRST + 63) / 64)
 
 static int64_t read_set(uint64_t u_set, int i_count, uint64_t *p_out)
 {
@@ -348,8 +348,8 @@ static int64_t select_wait(int i_count, uint64_t u_read, uint64_t u_write,
     if (i_count < 0) {
         return -EINVAL;
     }
-    if (i_count > MAX_FDS) {
-        i_count = MAX_FDS;
+    if (i_count > FDS_FIRST) {
+        i_count = FDS_FIRST;
     }
     for (int i_set = 0; i_set < 3; i_set++) {
         if (read_set(arr_sets[i_set], i_count, arr_in[i_set]) != 0) {

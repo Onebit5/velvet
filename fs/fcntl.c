@@ -45,18 +45,15 @@ int64_t sys_dup3(int i_from, int i_to, int i_flags)
     if (i_from == i_to || (i_flags & ~O_CLOEXEC) != 0) {
         return -EINVAL;
     }
-    if (i_to < 0 || i_to >= process_fd_limit(current_pid())) {
-        return -EBADF;
-    }
     struct file *p_file = process_fd_file(current_pid(), i_from);
     if (p_file == NULL) {
         return -EBADF;
     }
     struct file *p_old = NULL;
-    process_fd_replace(current_pid(), i_to, p_file,
-                       (i_flags & O_CLOEXEC) != 0, &p_old);
-    file_put(p_old);
-    return i_to;
+    int i_why = process_fd_replace(current_pid(), i_to, p_file,
+                                   (i_flags & O_CLOEXEC) != 0, &p_old);
+    file_put((i_why == 0) ? p_old : p_file);
+    return (i_why == 0) ? i_to : i_why;
 }
 
 int64_t sys_dup2(int i_from, int i_to)

@@ -29,7 +29,15 @@ struct pipe;
 /* the supplementary groups one process may be in */
 #define NGROUPS_MAX     16
 
-#define MAX_FDS         64
+/*
+ * the descriptors a process has room for in its own slot, which is as
+ * many as most ever open; the limits one the kernel starts is given;
+ * and the most RLIMIT_NOFILE may ever be raised to
+ */
+#define FDS_FIRST       64
+#define FDS_SOFT        1024
+#define FDS_HARD        4096
+#define FDS_MOST        (1024 * 1024)
 #define FD_STDIN        0
 #define FD_STDOUT       1
 #define FD_STDERR       2
@@ -53,6 +61,19 @@ struct pipe;
 #define INIT_PID        1
 
 struct file;
+
+/*
+ * a process's descriptors: what each is open on, NULL for one that is
+ * not, and which close when it runs another program, a bit each. the
+ * file is shared with whatever other descriptors were duplicated or
+ * forked from that one, and its position with it. room is a power of
+ * two from FDS_FIRST, and grows as a higher descriptor is wanted
+ */
+struct fd_table {
+    int           i_room;       /* how many descriptors it has room for */
+    struct file **pp_files;
+    uint64_t     *p_cloexec;    /* descriptor n is bit n % 64 of word n / 64 */
+};
 
 struct process {
     int      pid;               /* 0 means the slot is free */
@@ -100,12 +121,12 @@ struct process {
     struct cpu_usage used;
     struct cpu_usage children;
     /*
-     * what each descriptor is open on, NULL for one that is not. the
-     * file is shared, with whatever other descriptors were duplicated or
-     * forked from this one, and its position with it
+     * its descriptors, in the room its slot holds until one past it is
+     * wanted, then in a larger table off the heap
      */
-    struct file *fds[MAX_FDS];
-    uint64_t u_cloexec;         /* bit n: descriptor n closes on exec */
+    struct fd_table fds;
+    struct file *arr_first_files[FDS_FIRST];
+    uint64_t u_first_cloexec;
 
     char cwd[PATH_MAX];
 
@@ -312,6 +333,7 @@ struct process_view {
     int i_wait_status;
     size_t sz_threads;
     size_t sz_fds;              /* how many descriptors are open */
+    int i_fd_room;              /* and how many its table has room for */
     uint64_t u_started_ms;
     uint64_t u_shared;          /* raised at the process, not yet taken */
     uint64_t u_pending;         /* and at the thread */
@@ -490,10 +512,14 @@ int process_fd_cloexec(int i_pid, int i_fd, int i_set);
 /* how many descriptors i_pid may have open, its RLIMIT_NOFILE */
 int process_fd_limit(int i_pid);
 
+/* and how many its table has room for now, no descriptor past it open */
+int process_fd_room(int i_pid);
+
 /*
  * p_file at the lowest descriptor free from i_from up and below the
- * limit, which keeps the caller's reference: the descriptor, or -EMFILE
- * with the reference still the caller's to put
+ * limit, which keeps the caller's reference: the descriptor, or -EMFILE,
+ * or -ENOMEM for no memory to grow the table by, with the reference
+ * still the caller's to put
  */
 int process_fd_add(int i_pid, struct file *p_file, int i_from,
                    bool b_cloexec);
@@ -503,16 +529,20 @@ struct file *process_fd_file(int i_pid, int i_fd);
 
 /*
  * p_file at i_fd, keeping the caller's reference, and whatever was open
- * there handed back through pp_old to be put with no lock held. false
- * for a descriptor out of range, with nothing changed
+ * there handed back through pp_old to be put with no lock held: 0, or
+ * -EBADF for a descriptor past the limit, or -ENOMEM for no memory to
+ * grow the table by, with nothing changed
  */
-bool process_fd_replace(int i_pid, int i_fd, struct file *p_file,
-                        bool b_cloexec, struct file **pp_old);
+int process_fd_replace(int i_pid, int i_fd, struct file *p_file,
+                       bool b_cloexec, struct file **pp_old);
 
 /* a descriptor closed: the file it was open on, to be put, or NULL */
 struct file *process_fd_take(int i_pid, int i_fd);
 
-/* the child holds what the parent holds: the same files, not copies */
+/*
+ * the child holds what the parent holds: the same files, not copies.
+ * false for no memory for a table that holds them
+ */
 bool process_fds_inherit(int pid, int from);
 
 /*

@@ -374,7 +374,7 @@ int64_t sys_prlimit64(int i_pid, int i_resource, uint64_t u_new,
         if (u_new != 0) {
             if ((limit.rlim_max > was.rlim_max && !b_root)
                 || (i_resource == RLIMIT_NOFILE
-                    && limit.rlim_max > MAX_FDS)) {
+                    && limit.rlim_max > FDS_MOST)) {
                 i_result = -EPERM;
             } else {
                 p->arr_limits[i_resource] = limit;

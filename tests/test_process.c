@@ -50,6 +50,19 @@ static void set_handler(struct signal_state *p_s, int i_sig, uint64_t u_at)
     struct sigaction act = { .sa_handler = u_at };
     signal_set_action(p_s, i_sig, &act);
 }
+/* the table grows off the heap once a process wants past its slot's room */
+static int s_i_tables;
+void *kmalloc(size_t sz_bytes)
+{
+    s_i_tables++;
+    return malloc(sz_bytes);
+}
+void kfree(void *p_mem)
+{
+    s_i_tables -= (p_mem != NULL) ? 1 : 0;
+    free(p_mem);
+}
+
 static int s_i_released;
 void file_get(struct file *p_file)
 {
@@ -533,12 +546,12 @@ int main(void)
 
     /* the descriptor table: numbers for files, shared rather than copied */
     {
-        struct file files[MAX_FDS + 1];
+        struct file files[8];
         struct file *p_old = NULL;
         int fp = process_create("reader", 0, 0, false, 0);
 
         memset(files, 0, sizeof files);
-        for (size_t i = 0; i <= MAX_FDS; i++) {
+        for (size_t i = 0; i < 8; i++) {
             files[i].u_refs = 1;
         }
         CHECK(process_fd_count(fp) == 0,
@@ -559,15 +572,18 @@ int main(void)
               "and nothing for one not open, out of range, or negative");
 
         file_get(&files[0]);
-        CHECK(process_fd_replace(fp, 5, &files[0], false, &p_old)
+        CHECK(process_fd_replace(fp, 5, &files[0], false, &p_old) == 0
               && p_old == &files[2] && files[0].u_refs == 2,
               "one file can be at two descriptors, what was there handed "
               "back to be put");
         file_put(p_old);
         CHECK(files[2].u_refs == 0, "and put, it is let go of");
-        CHECK(!process_fd_replace(fp, MAX_FDS, &files[3], false, &p_old)
-              && p_old == NULL,
-              "a descriptor out of range is refused, nothing changed");
+        CHECK(process_fd_replace(fp, process_fd_limit(fp), &files[3], false,
+                                 &p_old) == -EBADF
+              && process_fd_replace(fp, -1, &files[3], false, &p_old)
+                 == -EBADF
+              && p_old == NULL && files[3].u_refs == 1,
+              "a descriptor past the limit is refused, nothing changed");
 
         CHECK(process_fd_take(fp, 1) == &files[1]
               && process_fd_take(fp, 1) == NULL,
@@ -601,23 +617,80 @@ int main(void)
         CHECK(p_got == &files[0], "while the rest stay open");
         file_put(p_got);
 
-        static struct file s_arr_spare[MAX_FDS];
+        /* past the room in its slot, as far as its limit says */
+        uint64_t u_flags;
+        struct process *p_slot = process_lock_slot(fp, &u_flags);
+        p_slot->arr_limits[RLIMIT_NOFILE].rlim_cur = 200;
+        process_unlock_slot(u_flags);
+        struct process_view view = { 0 };
+        CHECK(process_view(fp, 0, &view) && view.i_fd_room == FDS_FIRST
+              && s_i_tables == 0,
+              "a process starts with the room its slot holds");
+        static struct file s_arr_spare[200];
         int i_opened = 0;
-        for (int i = 0; i < MAX_FDS; i++) {
+        for (int i = 0; i < 200; i++) {
             s_arr_spare[i].u_refs = 1;
-            if (process_fd_add(fp, &s_arr_spare[i], 0, false) >= 0) {
+            if (process_fd_add(fp, &s_arr_spare[i], 0, i == 150) >= 0) {
                 i_opened++;
             }
         }
-        CHECK(i_opened == MAX_FDS - 2 && process_fd_count(fp) == MAX_FDS,
-              "it fills to exactly the number of descriptors there are");
+        memset(&view, 0, sizeof view);
+        CHECK(i_opened == 198 && process_fd_count(fp) == 200
+              && process_fd_file(fp, 199) == &s_arr_spare[197]
+              && process_view(fp, 0, &view) && view.i_fd_room == 256
+              && view.sz_fds == 200 && s_i_tables == 1,
+              "it fills to exactly its limit, the table grown to hold it");
+        file_put(&s_arr_spare[197]);
         CHECK(process_fd_add(fp, &files[3], 0, false) == -EMFILE
               && files[3].u_refs == 1,
               "and then says so, leaving the file the caller's");
+        CHECK(process_fd_cloexec(fp, 152, -1) == 1
+              && process_fd_cloexec(fp, 151, -1) == 0,
+              "a descriptor past the slot's room keeps its close-on-exec");
+
+        /* a child's table holds what is open, up to the highest */
+        file_put(process_fd_take(fp, 199));
+        file_put(process_fd_take(fp, 198));
+        int i_kid = process_create("kid", fp, 0, false, 0);
+        memset(&view, 0, sizeof view);
+        CHECK(process_fds_inherit(i_kid, fp) && process_view(i_kid, 0, &view)
+              && view.sz_fds == 198 && view.i_fd_room == 256
+              && process_fd_cloexec(i_kid, 152, -1) == 1
+              && s_arr_spare[150].u_refs == 2,
+              "a child holds every one, past the slot's room too");
+        process_fds_exec(i_kid);
+        CHECK(process_fd_file(i_kid, 152) == NULL
+              && s_arr_spare[150].u_refs == 1 && process_fd_count(i_kid) == 197,
+              "and the one marked closes when it runs another program");
+        process_exited(i_kid, 0, 0);
+        process_fds_release(i_kid);
+        memset(&view, 0, sizeof view);
+        CHECK(process_view(i_kid, 0, &view) && view.i_fd_room == FDS_FIRST
+              && s_i_tables == 1,
+              "and ended, its table goes back to the slot's room");
+        process_collect(i_kid, NULL);
+
+        /* the last batch closed as it ends ending on the table's last slot */
+        static struct file s_arr_full[128];
+        int i_full = process_create("full", 0, 0, false, 0);
+        int i_held = 0;
+        for (int i = 0; i < 128; i++) {
+            s_arr_full[i].u_refs = 1;
+            i_held += (process_fd_add(i_full, &s_arr_full[i], 0, false) == i);
+        }
+        int i_tables_before = s_i_tables;
+        process_exited(i_full, 0, 0);
+        process_fds_release(i_full);
+        CHECK(i_held == 128 && i_tables_before == 2 && s_i_tables == 1
+              && s_arr_full[127].u_refs == 0,
+              "a table closed in whole batches is freed all the same");
+        process_collect(i_full, NULL);
 
         process_exited(fp, 0, 0);
         process_fds_release(fp);
-        CHECK(process_fd_count(fp) == 0 && files[0].u_refs == 0,
+        CHECK(process_fd_count(fp) == 0 && files[0].u_refs == 0
+              && s_arr_spare[0].u_refs == 0 && s_arr_spare[195].u_refs == 0
+              && s_i_tables == 0,
               "a process that ends lets go of everything it held");
         process_collect(fp, NULL);
 
