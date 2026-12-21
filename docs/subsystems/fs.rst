@@ -534,7 +534,11 @@ it looks at until one is ready, and sleeps until one is woken, the time
 is up or a signal comes; then the caller comes off them all, lets the
 files go, and looks again. a queue's waking takes its waiters off it, so
 every look is on every queue afresh. select is a poll of every
-descriptor in its sets, asked for what each set wants of it.
+descriptor in its sets, asked for what each set wants of it. its sets
+are as long as the caller says, cut to the room the descriptor table
+has, past which nothing is open; FD_SETSIZE is only what a libc's
+``fd_set`` holds. poll takes as many entries as RLIMIT_NOFILE, and
+``EINVAL`` for more.
 
 pipes and redirection
 ---------------------

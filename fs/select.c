@@ -249,7 +249,7 @@ int64_t sys_ppoll(uint64_t u_fds, uint64_t u_count, uint64_t u_timeout,
                   uint64_t u_mask, uint64_t u_masksize)
 {
     uint64_t u_deadline;
-    if (u_count > FDS_FIRST * 4) {
+    if (u_count > (uint64_t)process_fd_limit(current_pid())) {
         return -EINVAL;
     }
     int64_t i_why = deadline_of(u_timeout, &u_deadline);
@@ -283,7 +283,7 @@ int64_t sys_poll(uint64_t u_fds, uint64_t u_count, int i_timeout_ms)
 {
     uint64_t u_deadline = (i_timeout_ms < 0) ? UINT64_MAX
                           : pit_uptime_ms() + (uint64_t)i_timeout_ms;
-    if (u_count > FDS_FIRST * 4) {
+    if (u_count > (uint64_t)process_fd_limit(current_pid())) {
         return -EINVAL;
     }
     size_t sz_bytes = (size_t)u_count * sizeof(struct pollfd);
@@ -301,12 +301,10 @@ int64_t sys_poll(uint64_t u_fds, uint64_t u_count, int i_timeout_ms)
     return i_result;
 }
 
-/* the three sets of select, a bit per descriptor */
-#define SET_WORDS ((FDS_FIRST + 63) / 64)
-
+/* the three sets of select, a bit per descriptor, as words */
 static int64_t read_set(uint64_t u_set, int i_count, uint64_t *p_out)
 {
-    memset(p_out, 0, SET_WORDS * sizeof(uint64_t));
+    memset(p_out, 0, ((size_t)i_count + 63) / 64 * sizeof(uint64_t));
     if (u_set == 0) {
         return 0;
     }
@@ -336,36 +334,39 @@ static const int16_t s_arr_wants[3] = {
  * a poll of every descriptor in any of the sets, asked for what each set
  * it is in wants of it. a descriptor not open is -EBADF rather than
  * ready, and how many are ready is how many bits go back, one each for
- * a descriptor ready for more than one set
+ * a descriptor ready for more than one set. the sets are as long as the
+ * caller says, FD_SETSIZE being only what a libc's fd_set holds, cut to
+ * the room the table has: no descriptor past it is open, nor asked about
  */
 static int64_t select_wait(int i_count, uint64_t u_read, uint64_t u_write,
                            uint64_t u_except, uint64_t u_deadline)
 {
-    uint64_t arr_in[3][SET_WORDS];
-    uint64_t arr_out[3][SET_WORDS];
     uint64_t arr_sets[3] = { u_read, u_write, u_except };
 
     if (i_count < 0) {
         return -EINVAL;
     }
-    if (i_count > FDS_FIRST) {
-        i_count = FDS_FIRST;
-    }
-    for (int i_set = 0; i_set < 3; i_set++) {
-        if (read_set(arr_sets[i_set], i_count, arr_in[i_set]) != 0) {
-            return -EFAULT;
-        }
-    }
-    struct pollfd *p_fds = kmalloc(i_count ? (size_t)i_count * sizeof *p_fds
-                                           : 1);
-    if (p_fds == NULL) {
+    int i_room = process_fd_room(current_pid());
+    i_count = (i_count < i_room) ? i_count : i_room;
+    size_t sz_words = ((size_t)i_count + 63) / 64;
+    uint64_t *p_in = kmalloc(6 * sz_words * sizeof(uint64_t) + 1);
+    struct pollfd *p_fds = kmalloc((size_t)i_count * sizeof *p_fds + 1);
+    if (p_in == NULL || p_fds == NULL) {
+        kfree(p_in);
+        kfree(p_fds);
         return -ENOMEM;
     }
+    uint64_t *p_out = p_in + 3 * sz_words;
+    int64_t i_result = 0;
+    for (int i_set = 0; i_set < 3 && i_result == 0; i_set++) {
+        i_result = read_set(arr_sets[i_set], i_count,
+                            p_in + i_set * sz_words);
+    }
     uint64_t u_asked = 0;
-    for (int i_fd = 0; i_fd < i_count; i_fd++) {
+    for (int i_fd = 0; i_result == 0 && i_fd < i_count; i_fd++) {
         int16_t i_events = 0;
         for (int i_set = 0; i_set < 3; i_set++) {
-            if (arr_in[i_set][i_fd / 64] & (1ull << (i_fd % 64))) {
+            if (p_in[i_set * sz_words + i_fd / 64] & (1ull << (i_fd % 64))) {
                 i_events |= s_arr_wants[i_set];
             }
         }
@@ -375,33 +376,35 @@ static int64_t select_wait(int i_count, uint64_t u_read, uint64_t u_write,
         }
     }
 
-    int64_t i_result = until_ready(p_fds, u_asked, u_deadline, POLLNVAL);
+    if (i_result == 0) {
+        i_result = until_ready(p_fds, u_asked, u_deadline, POLLNVAL);
+    }
     int64_t i_bits = 0;
-    memset(arr_out, 0, sizeof arr_out);
+    memset(p_out, 0, 3 * sz_words * sizeof(uint64_t));
     for (uint64_t u_at = 0; i_result > 0 && u_at < u_asked; u_at++) {
         int i_fd = p_fds[u_at].fd;
+        size_t sz_word = (size_t)i_fd / 64;
         uint64_t u_bit = 1ull << (i_fd % 64);
         if (p_fds[u_at].revents & POLLNVAL) {
             i_result = -EBADF;
         }
         for (int i_set = 0; i_set < 3 && i_result > 0; i_set++) {
-            if ((arr_in[i_set][i_fd / 64] & u_bit)
+            if ((p_in[i_set * sz_words + sz_word] & u_bit)
                 && (p_fds[u_at].revents & s_arr_wants[i_set])) {
-                arr_out[i_set][i_fd / 64] |= u_bit;
+                p_out[i_set * sz_words + sz_word] |= u_bit;
                 i_bits++;
             }
         }
     }
-    kfree(p_fds);
-    if (i_result < 0) {
-        return i_result;
-    }
-    for (int i_set = 0; i_set < 3; i_set++) {
-        if (write_set(arr_sets[i_set], i_count, arr_out[i_set]) != 0) {
-            return -EFAULT;
+    for (int i_set = 0; i_set < 3 && i_result >= 0; i_set++) {
+        if (write_set(arr_sets[i_set], i_count,
+                      p_out + i_set * sz_words) != 0) {
+            i_result = -EFAULT;
         }
     }
-    return i_bits;
+    kfree(p_fds);
+    kfree(p_in);
+    return (i_result < 0) ? i_result : i_bits;
 }
 
 int64_t sys_select(int i_count, uint64_t u_read, uint64_t u_write,
