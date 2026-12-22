@@ -85,6 +85,12 @@ int64_t sys_ioctl(int i_fd, uint32_t u_cmd, uint64_t u_arg);
 int64_t sys_eventfd(uint32_t u_count);
 int64_t sys_eventfd2(uint32_t u_count, int i_flags);
 
+/* fs/timerfd.c */
+int64_t sys_timerfd_create(int i_clock, int i_flags);
+int64_t sys_timerfd_settime(int i_fd, int i_flags, uint64_t u_new,
+                            uint64_t u_old);
+int64_t sys_timerfd_gettime(int i_fd, uint64_t u_now_set);
+
 /* fs/select.c */
 int64_t sys_ppoll(uint64_t u_fds, uint64_t u_count, uint64_t u_timeout,
                   uint64_t u_mask, uint64_t u_masksize);

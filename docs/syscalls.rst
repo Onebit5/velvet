@@ -209,7 +209,11 @@ number  name               where                  notes
 273     set_robust_list    sched/sys.c            walked as a thread ends
 274     get_robust_list    sched/sys.c            the caller's own threads, or
                                                   any for root
+283     timerfd_create     fs/timerfd.c
 284     eventfd            fs/eventfd.c           eventfd2 with no flags
+286     timerfd_settime    fs/timerfd.c           TFD_TIMER_CANCEL_ON_SET is
+                                                  EINVAL
+287     timerfd_gettime    fs/timerfd.c
 288     accept4            net/sockets.c
 290     eventfd2           fs/eventfd.c
 292     dup3               fs/fcntl.c

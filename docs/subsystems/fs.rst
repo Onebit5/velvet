@@ -607,6 +607,22 @@ room. it is ready to read above 0 and to write below the most, so a
 thread that writes 1 wakes another polling it, which is what event
 loops use one for. its lock is as low as a pipe's.
 
+a **timerfd** is a timer on the kernel's list (see `timers <sched.rst>`_),
+read as how many times it has gone off since the last read, eight
+bytes, and waited for while that is none. ``timerfd_settime`` sets it
+from now, or to a reading of its clock with ``TFD_TIMER_ABSTIME``, and
+how often it repeats after that; ``timerfd_gettime`` says how long until
+it next goes off and how often after. the tick that runs a timer may
+set none, so its expiry only says it went off and wakes the reader:
+whoever looks next, a read, a poll or a gettime, counts the times its
+beat has passed since and sets the timer again for the next, and a time
+that has passed counts whether or not the tick has come to it. the
+clock is the list's, in ms, rounded up, so a timer never goes off early
+and goes off up to a tick late. a time on the wall clock is turned into
+one from now as it is set, so setting the clock later does not move it,
+and ``TFD_TIMER_CANCEL_ON_SET`` is ``EINVAL``, since nothing tells a
+timer the wall clock was set. the alarm clocks are root's.
+
 growing a filesystem
 --------------------
 

@@ -72,6 +72,11 @@ enum lock_rank {
      */
     LOCK_RANK_ALARM,
     /*
+     * what a timerfd is set to, held while its timer is set or stopped,
+     * which its expiry does not take
+     */
+    LOCK_RANK_TIMERFD,
+    /*
      * the timers, whose expiries run under it and wake threads and raise
      * signals: above anything a timer is set under, below what it wakes
      */

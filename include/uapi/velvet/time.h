@@ -30,6 +30,11 @@ struct itimerval {
     struct timeval it_value;
 };
 
+struct itimerspec {
+    struct timespec it_interval;
+    struct timespec it_value;
+};
+
 struct tms {
     int64_t tms_utime;
     int64_t tms_stime;
@@ -45,6 +50,8 @@ struct tms {
 #define CLOCK_REALTIME_COARSE    5
 #define CLOCK_MONOTONIC_COARSE   6
 #define CLOCK_BOOTTIME           7
+#define CLOCK_REALTIME_ALARM     8      /* which only root may set timers on */
+#define CLOCK_BOOTTIME_ALARM     9
 
 #define TIMER_ABSTIME 1
 

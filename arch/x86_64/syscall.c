@@ -242,6 +242,9 @@ CALL3(dup3, int, int, int)
 CALL2(pipe2, u64, int)
 CALL1(eventfd, u32)
 CALL2(eventfd2, u32, int)
+CALL2(timerfd_create, int, int)
+CALL4(timerfd_settime, int, int, u64, u64)
+CALL2(timerfd_gettime, int, u64)
 CALL4(prlimit64, int, int, u64, u64)
 CALL5(renameat2, int, u64, int, u64, u32)
 CALL3(getrandom, u64, u64, u32)
@@ -1042,6 +1045,7 @@ static const syscall_fn s_arr_table[NR_SYSCALLS] = {
     ENTRY(accept4), ENTRY(dup3),
     ENTRY(pipe2), ENTRY(prlimit64), ENTRY(syncfs), ENTRY(renameat2),
     ENTRY(getrandom), ENTRY(faccessat2), ENTRY(eventfd), ENTRY(eventfd2),
+    ENTRY(timerfd_create), ENTRY(timerfd_settime), ENTRY(timerfd_gettime),
 };
 
 /* the answers a call gives when a signal cut it short, none a program sees */
