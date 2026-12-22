@@ -81,6 +81,10 @@ int64_t sys_fcntl(int i_fd, int i_cmd, uint64_t u_arg);
 int64_t sys_pipe2(uint64_t u_fds, int i_flags);
 int64_t sys_ioctl(int i_fd, uint32_t u_cmd, uint64_t u_arg);
 
+/* fs/eventfd.c */
+int64_t sys_eventfd(uint32_t u_count);
+int64_t sys_eventfd2(uint32_t u_count, int i_flags);
+
 /* fs/select.c */
 int64_t sys_ppoll(uint64_t u_fds, uint64_t u_count, uint64_t u_timeout,
                   uint64_t u_mask, uint64_t u_masksize);

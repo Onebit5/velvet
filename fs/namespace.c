@@ -426,6 +426,7 @@ int64_t sys_fstatfs(int i_fd, uint64_t u_buf)
         memset(&st, 0, sizeof st);
         st.f_type = (p_file->e_type == FILE_TYPE_PIPE) ? PIPEFS_MAGIC
                   : (p_file->e_type == FILE_TYPE_SOCKET) ? SOCKFS_MAGIC
+                  : (p_file->e_type == FILE_TYPE_ANON) ? ANON_INODE_FS_MAGIC
                   : TMPFS_MAGIC;
         st.f_bsize = PAGE_SIZE;
         st.f_frsize = PAGE_SIZE;

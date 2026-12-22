@@ -45,6 +45,7 @@ enum lock_rank {
      */
     LOCK_RANK_FIFO = 1,
     LOCK_RANK_PIPE,
+    LOCK_RANK_EVENTFD,          /* an eventfd's count, the same as a pipe */
     /*
      * the threads waiting on futexes, which wake threads and read the
      * word they wait on, a fault in that read taking the memory's lock

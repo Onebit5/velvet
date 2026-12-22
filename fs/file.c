@@ -8,6 +8,7 @@
 #include <velvet/file.h>
 #include <velvet/slab.h>
 #include <velvet/string.h>
+#include <uapi/velvet/fcntl.h>
 
 static struct slab_cache file_cache;
 
@@ -25,6 +26,19 @@ struct file *file_alloc(const struct file_operations *p_ops, uint32_t u_mode,
     p_file->u_refs = 1;
     p_file->u_mode = u_mode;
     p_file->e_type = e_type;
+    return p_file;
+}
+
+struct file *anon_file(const struct file_operations *p_ops,
+                       const char *str_anon, void *p_private, int i_flags)
+{
+    struct file *p_file = file_alloc(p_ops, FILE_READ | FILE_WRITE,
+                                     FILE_TYPE_ANON);
+    if (p_file != NULL) {
+        p_file->str_anon = str_anon;
+        p_file->p_private = p_private;
+        p_file->u_flags = (uint32_t)(i_flags & O_NONBLOCK);
+    }
     return p_file;
 }
 

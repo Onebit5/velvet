@@ -696,6 +696,10 @@ bool proc_fd_target(int i_pid, int i_fd, char *str_out)
         proc_text_add(&text, "socket:[");
         proc_text_number(&text, socket_ino(p_file));
         proc_text_add(&text, "]");
+    } else if (p_file->e_type == FILE_TYPE_ANON) {
+        proc_text_add(&text, "anon_inode:[");
+        proc_text_add(&text, p_file->str_anon);
+        proc_text_add(&text, "]");
     } else if (p_file->arr_path[0] != '\0') {
         proc_text_add(&text, p_file->arr_path);
         b_name = true;

@@ -209,7 +209,9 @@ number  name               where                  notes
 273     set_robust_list    sched/sys.c            walked as a thread ends
 274     get_robust_list    sched/sys.c            the caller's own threads, or
                                                   any for root
+284     eventfd            fs/eventfd.c           eventfd2 with no flags
 288     accept4            net/sockets.c
+290     eventfd2           fs/eventfd.c
 292     dup3               fs/fcntl.c
 293     pipe2              fs/fcntl.c
 302     prlimit64          sched/sys.c

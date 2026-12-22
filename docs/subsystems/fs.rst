@@ -588,6 +588,25 @@ reader there is ``-ENXIO``; one opened for both ends is both, and waits
 for nobody. the table has a lock of its own, below the pipes', since
 finding a fifo's pipe and taking an end of it is one step.
 
+files that are not anywhere
+---------------------------
+
+an **anonymous file** is one no filesystem holds, made by a call rather
+than opened by a name: ``anon_file`` makes one, ``FILE_TYPE_ANON``, with
+the kind it is in ``str_anon``. it is read and written, its descriptor's
+link in /proc is ``anon_inode:[eventfd]`` and the like, and fstat says
+they are all one node, number 1, with no type, mode 0600, on a
+filesystem of their own.
+
+an **eventfd** is a counter. a write of eight bytes adds them to it, up
+to one less than the most eight bytes hold, and waits for room past
+that; a read of eight takes it all and leaves 0, or takes one with
+``EFD_SEMAPHORE``, and waits while it is 0. less than eight is
+``EINVAL``, and so is adding the most eight bytes hold, which is never
+room. it is ready to read above 0 and to write below the most, so a
+thread that writes 1 wakes another polling it, which is what event
+loops use one for. its lock is as low as a pipe's.
+
 growing a filesystem
 --------------------
 
