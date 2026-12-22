@@ -144,6 +144,12 @@ signal is sent for it: a stop the parent asked not to hear of is still
 one ``wait4`` reports, and a SIGCHLD left to its default is dropped as
 it is raised.
 
+and a second, ``process_raised()``, beside it the same way, woken by
+every signal raised at the process or at one of its threads, blocked,
+ignored or not. a thread blocked in a call is woken by a signal it may
+take, and a signalfd's reader waits for the ones it has blocked, which
+wake no thread: this is how it hears of them.
+
 timers
 ------
 

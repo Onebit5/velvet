@@ -97,10 +97,11 @@ void sched_wake_thread(int id)
     (void)id; wakes++;
 }
 
-/* and the queues a process's threads wait on for news, woken for nobody */
+/* and the queues a process's threads wait on, the last one woken kept */
+static struct waitq *s_p_woken_queue;
 void waitq_wake_all(struct waitq *q)
 {
-    (void)q;
+    s_p_woken_queue = q;
 }
 
 /*
@@ -301,11 +302,16 @@ int main(void)
         CHECK(s_i_stopped_id == 0, "an ignored SIGTSTP stops nothing");
         set_handler(process_signal_state(i_job), SIGTSTP, SIG_DEFAULT);
         process_thread_signals(i_job)->u_blocked |= SIGNAL_BIT(SIGTSTP);
+        s_p_woken_queue = NULL;
         process_signal(i_job, SIGTSTP);
         CHECK(s_i_stopped_id == 0
               && (process_signal_state(i_job)->shared.u_pending
                   & SIGNAL_BIT(SIGTSTP)),
               "and a blocked one waits, pending, for delivery");
+        CHECK(s_p_woken_queue != NULL
+              && s_p_woken_queue == process_raised(i_job)
+              && process_raised(i_job) != process_raised(i_parent),
+              "and wakes whoever waits for any signal raised at it");
 
         CHECK(process_reportable(i_parent, 4040, WUNTRACED, &i_status,
                                  &b_ended) == -ECHILD,

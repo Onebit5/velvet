@@ -400,6 +400,12 @@ bool process_vforking(int i_pid);
  */
 struct waitq;
 struct waitq *process_news(int i_pid);
+
+/*
+ * and where they wait for any signal raised at it or at one of them,
+ * blocked or not, ignored or not: a signalfd's readers and its polls
+ */
+struct waitq *process_raised(int i_pid);
 bool process_signal_group(int pgid, int sig);
 
 /* stopped by `i_sig` on its way back to ring 3, rather than when sent */

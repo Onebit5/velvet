@@ -39,6 +39,12 @@ static struct task s_arr_tasks[MAX_THREADS];
  */
 static struct waitq s_arr_news[MAX_PROCESSES];
 
+/*
+ * and where they wait for a signal raised at the process or at any of
+ * its threads, blocked or not, which is what a signalfd waits for
+ */
+static struct waitq s_arr_raised[MAX_PROCESSES];
+
 /* every process and thread made, the first included, for /proc/stat */
 static uint64_t s_u_made;
 
@@ -1020,6 +1026,15 @@ struct waitq *process_news(int i_pid)
     return q;
 }
 
+struct waitq *process_raised(int i_pid)
+{
+    uint64_t u_flags = spin_lock_irq(&process_lock);
+    struct process *p = slot_for(i_pid);
+    struct waitq *q = (p != NULL) ? &s_arr_raised[p - table] : NULL;
+    spin_unlock_irq(&process_lock, u_flags);
+    return q;
+}
+
 bool process_vforking(int i_pid)
 {
     const struct process *p = slot_for(i_pid);
@@ -1058,6 +1073,7 @@ struct after_send {
     int arr_threads[MAX_THREADS];
     size_t sz_threads;
     int i_wake;                 /* the scheduler's thread to wake, or 0 */
+    struct waitq *p_raised;     /* whoever waits for any signal at all */
 };
 
 /*
@@ -1089,6 +1105,7 @@ static bool raise_at(struct process *p, struct task *t, int i_sig,
     if (!signal_raise(&p->sig, p_set, u_blocked, i_sig, origin)) {
         return false;
     }
+    p_after->p_raised = &s_arr_raised[p - table];
     p_after->i_become = settle_now(p, p_set, u_blocked, i_sig);
     if (p_after->i_become > 0) {
         child_news(p, CLD_STOPPED, i_sig, &p_after->news);
@@ -1133,6 +1150,9 @@ static void after_send(const struct after_send *p_after)
     }
     if (p_after->i_wake > 0) {
         sched_wake_thread(p_after->i_wake);
+    }
+    if (p_after->p_raised != NULL) {
+        waitq_wake_all(p_after->p_raised);
     }
 }
 
