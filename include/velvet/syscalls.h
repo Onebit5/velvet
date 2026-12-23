@@ -91,6 +91,11 @@ int64_t sys_timerfd_settime(int i_fd, int i_flags, uint64_t u_new,
                             uint64_t u_old);
 int64_t sys_timerfd_gettime(int i_fd, uint64_t u_now_set);
 
+/* fs/signalfd.c */
+int64_t sys_signalfd(int i_fd, uint64_t u_mask, uint64_t u_size);
+int64_t sys_signalfd4(int i_fd, uint64_t u_mask, uint64_t u_size,
+                      int i_flags);
+
 /* fs/select.c */
 int64_t sys_ppoll(uint64_t u_fds, uint64_t u_count, uint64_t u_timeout,
                   uint64_t u_mask, uint64_t u_masksize);

@@ -623,6 +623,18 @@ one from now as it is set, so setting the clock later does not move it,
 and ``TFD_TIMER_CANCEL_ON_SET`` is ``EINVAL``, since nothing tells a
 timer the wall clock was set. the alarm clocks are root's.
 
+a **signalfd** takes the signals of a set by being read rather than by
+a handler: each read takes as many of them as are pending for the
+reader and fit, 128 bytes each, lowest first, its thread's and its
+process's alike, saying who sent each as sigtimedwait would, and waits
+while there are none. a program blocks the set first, or a handler
+takes them before it reads, and a blocked signal wakes no thread, so a
+reader, or a poll, waits on the process's ``process_raised()`` queue,
+which every signal raised at it wakes. whoever reads takes their own
+signals, a forked child its own through the descriptor it was handed.
+``signalfd4`` on one changes its set, never with SIGKILL or SIGSTOP in
+it.
+
 growing a filesystem
 --------------------
 
