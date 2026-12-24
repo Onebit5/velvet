@@ -33,6 +33,7 @@ struct statfs {
 #define TMPFS_MAGIC       0x01021994    /* and devtmpfs, which is one */
 #define PIPEFS_MAGIC      0x50495045
 #define SOCKFS_MAGIC      0x534f434b
+#define ANON_INODE_FS_MAGIC 0x09041934  /* eventfd, timerfd, signalfd */
 
 #define ST_RDONLY 1                     /* in f_flags */
 

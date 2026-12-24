@@ -40,16 +40,17 @@ int main(void)
                      "getrandom never hands out the same bytes twice\n");
 
     ksft_test_result(getrlimit(RLIMIT_NOFILE, &limit) == 0
-                     && limit.rlim_cur == 64 && limit.rlim_max == 64,
-                     "a process may have 64 descriptors open\n");
+                     && limit.rlim_cur == 1024 && limit.rlim_max == 4096,
+                     "a process may have 1024 descriptors open, and 4096 "
+                     "if it raises its own limit\n");
     limit.rlim_cur = 8;
     ksft_test_result(setrlimit(RLIMIT_NOFILE, &limit) == 0
                      && dup2(0, 9) == -1 && errno == EBADF
                      && dup(0) >= 0,
                      "and fewer, when it lowers its own limit\n");
-    limit.rlim_cur = 64;
+    limit.rlim_cur = 1024;
     setrlimit(RLIMIT_NOFILE, &limit);
-    limit.rlim_max = 1000;
+    limit.rlim_max = 8192;
     ksft_test_result(setrlimit(RLIMIT_NOFILE, &limit) == -1
                      && errno == EPERM,
                      "but may not raise the hard one\n");

@@ -169,7 +169,14 @@
 #define __NR_set_robust_list   273
 #define __NR_get_robust_list   274
 #define __NR_utimensat         280
+#define __NR_signalfd          282
+#define __NR_timerfd_create    283
+#define __NR_eventfd           284
+#define __NR_timerfd_settime   286
+#define __NR_timerfd_gettime   287
 #define __NR_accept4           288
+#define __NR_signalfd4         289
+#define __NR_eventfd2          290
 #define __NR_dup3              292
 #define __NR_pipe2             293
 #define __NR_prlimit64         302

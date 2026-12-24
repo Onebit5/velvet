@@ -26,9 +26,15 @@
 /* a device number as stat gives it */
 #define DEVNO(major, minor) ((uint64_t)(major) << 8 | (minor))
 
-/* where the files no filesystem holds are said to be: pipes, and sockets */
+/*
+ * where the files no filesystem holds are said to be: pipes, sockets,
+ * and the anonymous ones, which are all one node with no type and no
+ * name, whatever each is
+ */
 #define DEV_PIPES   DEVNO(0, 5)
 #define DEV_SOCKETS DEVNO(0, 6)
+#define DEV_ANON    DEVNO(0, 7)
+#define ANON_INO    1
 
 /*
  * which filesystem a file is on: a disk's by the number of the drive or
@@ -135,7 +141,8 @@ static void fill_file(const struct file *p_file, struct stat *p_st)
     struct vfs_file node;
     char arr_path[PATH_MAX];
     bool b_open_on = p_file->e_type != FILE_TYPE_PIPE
-                     && p_file->e_type != FILE_TYPE_SOCKET;
+                     && p_file->e_type != FILE_TYPE_SOCKET
+                     && p_file->e_type != FILE_TYPE_ANON;
     if (p_file->node.kind != VFS_NOWHERE) {
         node = p_file->node;
         vfs_refresh(&node);
@@ -158,6 +165,11 @@ static void fill_file(const struct file *p_file, struct stat *p_st)
         p_st->st_mode = S_IFSOCK | 0777;
         p_st->st_dev = DEV_SOCKETS;
         p_st->st_ino = socket_ino(p_file);
+        break;
+    case FILE_TYPE_ANON:
+        p_st->st_mode = 0600;
+        p_st->st_dev = DEV_ANON;
+        p_st->st_ino = ANON_INO;
         break;
     case FILE_TYPE_BLOCK:
         p_st->st_mode = S_IFBLK | DEV_BLOCK_MODE;

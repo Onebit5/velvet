@@ -31,6 +31,7 @@ enum file_type {
     FILE_TYPE_DIR,              /* read with getdents64, not read */
     FILE_TYPE_SOCKET,
     FILE_TYPE_BLOCK,            /* a drive or a partition, by the byte */
+    FILE_TYPE_ANON,             /* no filesystem's: an eventfd, a timerfd */
 };
 
 struct file;
@@ -83,6 +84,7 @@ struct file {
     char arr_path[PATH_MAX];    /* the name it was opened by, made absolute */
     uint32_t u_pass;            /* the last time its name was rewritten */
     void *p_private;            /* the pipe, for a pipe's end */
+    const char *str_anon;       /* what an anonymous one is: "eventfd" */
 };
 
 /*
@@ -95,8 +97,17 @@ struct file *file_alloc(const struct file_operations *p_ops, uint32_t u_mode,
 void file_get(struct file *p_file);
 
 /*
+ * a file no filesystem holds, read and written, of the kind str_anon
+ * names, with p_private its own and O_NONBLOCK as i_flags has it: NULL
+ * when there is no memory, p_private still the caller's
+ */
+struct file *anon_file(const struct file_operations *p_ops,
+                       const char *str_anon, void *p_private, int i_flags);
+
+/*
  * a file put at the caller's lowest free descriptor below its limit,
- * keeping the reference: which, or -EMFILE with the file let go of
+ * keeping the reference: which, or -EMFILE, or -ENOMEM for no memory to
+ * grow the caller's table by, with the file let go of
  */
 int64_t install_fd(struct file *p_file, bool b_cloexec);
 

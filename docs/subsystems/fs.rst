@@ -534,7 +534,11 @@ it looks at until one is ready, and sleeps until one is woken, the time
 is up or a signal comes; then the caller comes off them all, lets the
 files go, and looks again. a queue's waking takes its waiters off it, so
 every look is on every queue afresh. select is a poll of every
-descriptor in its sets, asked for what each set wants of it.
+descriptor in its sets, asked for what each set wants of it. its sets
+are as long as the caller says, cut to the room the descriptor table
+has, past which nothing is open; FD_SETSIZE is only what a libc's
+``fd_set`` holds. poll takes as many entries as RLIMIT_NOFILE, and
+``EINVAL`` for more.
 
 pipes and redirection
 ---------------------
@@ -583,6 +587,53 @@ reader told ``O_NONBLOCK`` opens at once, and a writer told it with no
 reader there is ``-ENXIO``; one opened for both ends is both, and waits
 for nobody. the table has a lock of its own, below the pipes', since
 finding a fifo's pipe and taking an end of it is one step.
+
+files that are not anywhere
+---------------------------
+
+an **anonymous file** is one no filesystem holds, made by a call rather
+than opened by a name: ``anon_file`` makes one, ``FILE_TYPE_ANON``, with
+the kind it is in ``str_anon``. it is read and written, its descriptor's
+link in /proc is ``anon_inode:[eventfd]`` and the like, and fstat says
+they are all one node, number 1, with no type, mode 0600, on a
+filesystem of their own.
+
+an **eventfd** is a counter. a write of eight bytes adds them to it, up
+to one less than the most eight bytes hold, and waits for room past
+that; a read of eight takes it all and leaves 0, or takes one with
+``EFD_SEMAPHORE``, and waits while it is 0. less than eight is
+``EINVAL``, and so is adding the most eight bytes hold, which is never
+room. it is ready to read above 0 and to write below the most, so a
+thread that writes 1 wakes another polling it, which is what event
+loops use one for. its lock is as low as a pipe's.
+
+a **timerfd** is a timer on the kernel's list (see `timers <sched.rst>`_),
+read as how many times it has gone off since the last read, eight
+bytes, and waited for while that is none. ``timerfd_settime`` sets it
+from now, or to a reading of its clock with ``TFD_TIMER_ABSTIME``, and
+how often it repeats after that; ``timerfd_gettime`` says how long until
+it next goes off and how often after. the tick that runs a timer may
+set none, so its expiry only says it went off and wakes the reader:
+whoever looks next, a read, a poll or a gettime, counts the times its
+beat has passed since and sets the timer again for the next, and a time
+that has passed counts whether or not the tick has come to it. the
+clock is the list's, in ms, rounded up, so a timer never goes off early
+and goes off up to a tick late. a time on the wall clock is turned into
+one from now as it is set, so setting the clock later does not move it,
+and ``TFD_TIMER_CANCEL_ON_SET`` is ``EINVAL``, since nothing tells a
+timer the wall clock was set. the alarm clocks are root's.
+
+a **signalfd** takes the signals of a set by being read rather than by
+a handler: each read takes as many of them as are pending for the
+reader and fit, 128 bytes each, lowest first, its thread's and its
+process's alike, saying who sent each as sigtimedwait would, and waits
+while there are none. a program blocks the set first, or a handler
+takes them before it reads, and a blocked signal wakes no thread, so a
+reader, or a poll, waits on the process's ``process_raised()`` queue,
+which every signal raised at it wakes. whoever reads takes their own
+signals, a forked child its own through the descriptor it was handed.
+``signalfd4`` on one changes its set, never with SIGKILL or SIGSTOP in
+it.
 
 growing a filesystem
 --------------------

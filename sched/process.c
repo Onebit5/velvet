@@ -17,6 +17,7 @@
 #include <velvet/thread.h>
 #include <velvet/usermode.h>
 #include <velvet/tty.h>
+#include <velvet/kmalloc.h>
 #include <uapi/velvet/wait.h>
 
 /* a fixed table rather than a linked list of allocations. */
@@ -37,6 +38,12 @@ static struct task s_arr_tasks[MAX_THREADS];
  * woken through a slot that has since become another's looks again
  */
 static struct waitq s_arr_news[MAX_PROCESSES];
+
+/*
+ * and where they wait for a signal raised at the process or at any of
+ * its threads, blocked or not, which is what a signalfd waits for
+ */
+static struct waitq s_arr_raised[MAX_PROCESSES];
 
 /* every process and thread made, the first included, for /proc/stat */
 static uint64_t s_u_made;
@@ -83,6 +90,58 @@ static struct task *free_task(void)
         }
     }
     return NULL;
+}
+
+/*
+ * p's descriptors back in the room its slot holds, every one closed: the
+ * table it had grown into, if it had, for the caller to free once the
+ * lock is let go of
+ */
+static void *first_room(struct process *p)
+{
+    void *p_grown = (p->fds.pp_files != p->arr_first_files)
+                    ? p->fds.pp_files : NULL;
+    memset(p->arr_first_files, 0, sizeof p->arr_first_files);
+    p->u_first_cloexec = 0;
+    p->fds = (struct fd_table){ .i_room = FDS_FIRST,
+                                .pp_files = p->arr_first_files,
+                                .p_cloexec = &p->u_first_cloexec };
+    return p_grown;
+}
+
+/*
+ * room in p's table for descriptor i_fd, moving it into one the next
+ * power of two past it, the cloexec bits after the files in the same
+ * allocation: false for no memory. the heap's lock ranks after the
+ * table's, so this runs with it held, and nobody sees a table half moved
+ */
+static bool make_room(struct process *p, int i_fd)
+{
+    if (i_fd < p->fds.i_room) {
+        return true;
+    }
+    int i_room = p->fds.i_room;
+    while (i_room <= i_fd) {
+        i_room *= 2;
+    }
+    size_t sz_files = (size_t)i_room * sizeof(struct file *);
+    size_t sz_bits = (size_t)i_room / 64 * sizeof(uint64_t);
+    struct file **pp_files = kmalloc(sz_files + sz_bits);
+    if (pp_files == NULL) {
+        return false;
+    }
+    uint64_t *p_cloexec = (uint64_t *)((char *)pp_files + sz_files);
+    memset(pp_files, 0, sz_files + sz_bits);
+    memcpy(pp_files, p->fds.pp_files,
+           (size_t)p->fds.i_room * sizeof(struct file *));
+    memcpy(p_cloexec, p->fds.p_cloexec,
+           (size_t)p->fds.i_room / 64 * sizeof(uint64_t));
+    if (p->fds.pp_files != p->arr_first_files) {
+        kfree(p->fds.pp_files);
+    }
+    p->fds = (struct fd_table){ .i_room = i_room, .pp_files = pp_files,
+                                .p_cloexec = p_cloexec };
+    return true;
 }
 
 /*
@@ -273,8 +332,8 @@ int process_create(const char *name, int parent, int uid, bool announce,
             p->arr_limits[sz_at].rlim_cur = RLIM_INFINITY;
             p->arr_limits[sz_at].rlim_max = RLIM_INFINITY;
         }
-        p->arr_limits[RLIMIT_NOFILE].rlim_cur = MAX_FDS;
-        p->arr_limits[RLIMIT_NOFILE].rlim_max = MAX_FDS;
+        p->arr_limits[RLIMIT_NOFILE].rlim_cur = FDS_SOFT;
+        p->arr_limits[RLIMIT_NOFILE].rlim_max = FDS_HARD;
         p->arr_limits[RLIMIT_STACK].rlim_cur = USER_STACK_PAGES * 4096ull;
         p->arr_limits[RLIMIT_NPROC].rlim_cur = MAX_PROCESSES;
         p->arr_limits[RLIMIT_NPROC].rlim_max = MAX_PROCESSES;
@@ -292,10 +351,7 @@ int process_create(const char *name, int parent, int uid, bool announce,
          * with, a copy of its own for a fork, the console for a program
          * the kernel starts
          */
-        for (size_t sz_fd = 0; sz_fd < MAX_FDS; sz_fd++) {
-            p->fds[sz_fd] = NULL;
-        }
-        p->u_cloexec = 0;
+        first_room(p);
 
 
         /* wherever the parent was standing, under whatever root it had. */
@@ -970,6 +1026,15 @@ struct waitq *process_news(int i_pid)
     return q;
 }
 
+struct waitq *process_raised(int i_pid)
+{
+    uint64_t u_flags = spin_lock_irq(&process_lock);
+    struct process *p = slot_for(i_pid);
+    struct waitq *q = (p != NULL) ? &s_arr_raised[p - table] : NULL;
+    spin_unlock_irq(&process_lock, u_flags);
+    return q;
+}
+
 bool process_vforking(int i_pid)
 {
     const struct process *p = slot_for(i_pid);
@@ -1008,6 +1073,7 @@ struct after_send {
     int arr_threads[MAX_THREADS];
     size_t sz_threads;
     int i_wake;                 /* the scheduler's thread to wake, or 0 */
+    struct waitq *p_raised;     /* whoever waits for any signal at all */
 };
 
 /*
@@ -1039,6 +1105,7 @@ static bool raise_at(struct process *p, struct task *t, int i_sig,
     if (!signal_raise(&p->sig, p_set, u_blocked, i_sig, origin)) {
         return false;
     }
+    p_after->p_raised = &s_arr_raised[p - table];
     p_after->i_become = settle_now(p, p_set, u_blocked, i_sig);
     if (p_after->i_become > 0) {
         child_news(p, CLD_STOPPED, i_sig, &p_after->news);
@@ -1083,6 +1150,9 @@ static void after_send(const struct after_send *p_after)
     }
     if (p_after->i_wake > 0) {
         sched_wake_thread(p_after->i_wake);
+    }
+    if (p_after->p_raised != NULL) {
+        waitq_wake_all(p_after->p_raised);
     }
 }
 
@@ -1675,9 +1745,10 @@ bool process_view(int i_pid, int i_tid, struct process_view *p_out)
         p_out->i_stopped_by = p->i_stopped_by;
         p_out->i_wait_status = p->i_wait_status;
         p_out->sz_threads = count_threads(p);
-        for (size_t sz_fd = 0; sz_fd < MAX_FDS; sz_fd++) {
-            p_out->sz_fds += (p->fds[sz_fd] != NULL) ? 1 : 0;
+        for (int i_fd = 0; i_fd < p->fds.i_room; i_fd++) {
+            p_out->sz_fds += (p->fds.pp_files[i_fd] != NULL) ? 1 : 0;
         }
+        p_out->i_fd_room = p->fds.i_room;
         p_out->u_started_ms = p->started_ms;
         p_out->u_shared = p->sig.shared.u_pending;
         p_out->u_pending = (t != NULL) ? t->sig.own.u_pending : 0;
@@ -1759,8 +1830,8 @@ int process_fd_from(int i_pid, int i_from)
     uint64_t u_flags = spin_lock_irq(&process_lock);
     const struct process *p = slot_for(i_pid);
     for (int i_fd = (i_from > 0) ? i_from : 0;
-         p != NULL && i_found < 0 && i_fd < MAX_FDS; i_fd++) {
-        if (p->fds[i_fd] != NULL) {
+         p != NULL && i_found < 0 && i_fd < p->fds.i_room; i_fd++) {
+        if (p->fds.pp_files[i_fd] != NULL) {
             i_found = i_fd;
         }
     }
@@ -1769,12 +1840,18 @@ int process_fd_from(int i_pid, int i_from)
 }
 
 /* whether descriptor i_fd closes when its process runs another program */
+static bool is_cloexec(const struct process *p, int i_fd)
+{
+    return (p->fds.p_cloexec[i_fd / 64] >> (i_fd % 64)) & 1;
+}
+
 static void mark_cloexec(struct process *p, int i_fd, bool b_cloexec)
 {
+    uint64_t u_bit = 1ull << (i_fd % 64);
     if (b_cloexec) {
-        p->u_cloexec |= 1ull << i_fd;
+        p->fds.p_cloexec[i_fd / 64] |= u_bit;
     } else {
-        p->u_cloexec &= ~(1ull << i_fd);
+        p->fds.p_cloexec[i_fd / 64] &= ~u_bit;
     }
 }
 
@@ -1801,8 +1878,9 @@ int process_fd_cloexec(int i_pid, int i_fd, int i_set)
     struct process *p = slot_for(i_pid);
     int i_was = -EBADF;
 
-    if (p != NULL && i_fd >= 0 && i_fd < MAX_FDS && p->fds[i_fd] != NULL) {
-        i_was = (p->u_cloexec >> i_fd) & 1;
+    if (p != NULL && i_fd >= 0 && i_fd < p->fds.i_room
+        && p->fds.pp_files[i_fd] != NULL) {
+        i_was = is_cloexec(p, i_fd);
         if (i_set >= 0) {
             mark_cloexec(p, i_fd, i_set != 0);
         }
@@ -1811,11 +1889,11 @@ int process_fd_cloexec(int i_pid, int i_fd, int i_set)
     return i_was;
 }
 
-/* how many descriptors p may have: its limit, never past the table */
+/* how many descriptors p may have: its limit, which only root raises far */
 static int fd_limit(const struct process *p)
 {
     uint64_t u_limit = p->arr_limits[RLIMIT_NOFILE].rlim_cur;
-    return (u_limit < MAX_FDS) ? (int)u_limit : MAX_FDS;
+    return (u_limit < FDS_MOST) ? (int)u_limit : FDS_MOST;
 }
 
 int process_fd_limit(int i_pid)
@@ -1827,6 +1905,15 @@ int process_fd_limit(int i_pid)
     return i_limit;
 }
 
+int process_fd_room(int i_pid)
+{
+    uint64_t u_flags = spin_lock_irq(&process_lock);
+    struct process *p = slot_for(i_pid);
+    int i_room = (p != NULL) ? p->fds.i_room : 0;
+    spin_unlock_irq(&process_lock, u_flags);
+    return i_room;
+}
+
 int process_fd_add(int i_pid, struct file *p_file, int i_from,
                    bool b_cloexec)
 {
@@ -1835,13 +1922,19 @@ int process_fd_add(int i_pid, struct file *p_file, int i_from,
     int i_fd = -EMFILE;
 
     if (p != NULL && i_from >= 0) {
-        for (int i_at = i_from; i_at < fd_limit(p); i_at++) {
-            if (p->fds[i_at] == NULL) {
-                p->fds[i_at] = p_file;
-                mark_cloexec(p, i_at, b_cloexec);
-                i_fd = i_at;
-                break;
-            }
+        /* past the room it has, every descriptor is free */
+        int i_at = i_from;
+        while (i_at < p->fds.i_room && p->fds.pp_files[i_at] != NULL) {
+            i_at++;
+        }
+        if (i_at >= fd_limit(p)) {
+            i_fd = -EMFILE;
+        } else if (!make_room(p, i_at)) {
+            i_fd = -ENOMEM;
+        } else {
+            p->fds.pp_files[i_at] = p_file;
+            mark_cloexec(p, i_at, b_cloexec);
+            i_fd = i_at;
         }
     }
     spin_unlock_irq(&process_lock, u_flags);
@@ -1854,8 +1947,8 @@ struct file *process_fd_file(int i_pid, int i_fd)
     struct process *p = slot_for(i_pid);
     struct file *p_file = NULL;
 
-    if (p != NULL && i_fd >= 0 && i_fd < MAX_FDS) {
-        p_file = p->fds[i_fd];
+    if (p != NULL && i_fd >= 0 && i_fd < p->fds.i_room) {
+        p_file = p->fds.pp_files[i_fd];
         if (p_file != NULL) {
             file_get(p_file);
         }
@@ -1864,22 +1957,24 @@ struct file *process_fd_file(int i_pid, int i_fd)
     return p_file;
 }
 
-bool process_fd_replace(int i_pid, int i_fd, struct file *p_file,
-                        bool b_cloexec, struct file **pp_old)
+int process_fd_replace(int i_pid, int i_fd, struct file *p_file,
+                       bool b_cloexec, struct file **pp_old)
 {
     uint64_t u_flags = spin_lock_irq(&process_lock);
     struct process *p = slot_for(i_pid);
-    bool b_done = false;
+    int i_result = -EBADF;
 
     *pp_old = NULL;
-    if (p != NULL && i_fd >= 0 && i_fd < MAX_FDS) {
-        *pp_old = p->fds[i_fd];
-        p->fds[i_fd] = p_file;
+    if (p != NULL && i_fd >= 0 && i_fd < fd_limit(p)) {
+        i_result = make_room(p, i_fd) ? 0 : -ENOMEM;
+    }
+    if (i_result == 0) {
+        *pp_old = p->fds.pp_files[i_fd];
+        p->fds.pp_files[i_fd] = p_file;
         mark_cloexec(p, i_fd, b_cloexec);
-        b_done = true;
     }
     spin_unlock_irq(&process_lock, u_flags);
-    return b_done;
+    return i_result;
 }
 
 struct file *process_fd_take(int i_pid, int i_fd)
@@ -1888,9 +1983,9 @@ struct file *process_fd_take(int i_pid, int i_fd)
     struct process *p = slot_for(i_pid);
     struct file *p_file = NULL;
 
-    if (p != NULL && i_fd >= 0 && i_fd < MAX_FDS) {
-        p_file = p->fds[i_fd];
-        p->fds[i_fd] = NULL;
+    if (p != NULL && i_fd >= 0 && i_fd < p->fds.i_room) {
+        p_file = p->fds.pp_files[i_fd];
+        p->fds.pp_files[i_fd] = NULL;
         mark_cloexec(p, i_fd, false);
     }
     spin_unlock_irq(&process_lock, u_flags);
@@ -1904,45 +1999,67 @@ bool process_fds_inherit(int pid, int from)
     struct process *p_parent = slot_for(from);
     bool b_ok = (p_child != NULL && p_parent != NULL);
 
-    if (b_ok) {
-        for (int i_at = 0; i_at < MAX_FDS; i_at++) {
-            p_child->fds[i_at] = p_parent->fds[i_at];
-            if (p_child->fds[i_at] != NULL) {
-                file_get(p_child->fds[i_at]);
-            }
+    /*
+     * room for the highest the parent has open, not for all the room it
+     * has: a table grown for one busy moment is not handed down forever
+     */
+    int i_top = -1;
+    for (int i_at = 0; b_ok && i_at < p_parent->fds.i_room; i_at++) {
+        i_top = (p_parent->fds.pp_files[i_at] != NULL) ? i_at : i_top;
+    }
+    b_ok = b_ok && (i_top < 0 || make_room(p_child, i_top));
+    for (int i_at = 0; b_ok && i_at <= i_top; i_at++) {
+        p_child->fds.pp_files[i_at] = p_parent->fds.pp_files[i_at];
+        if (p_child->fds.pp_files[i_at] != NULL) {
+            file_get(p_child->fds.pp_files[i_at]);
         }
-        p_child->u_cloexec = p_parent->u_cloexec;
+    }
+    for (int i_word = 0; b_ok && i_word * 64 <= i_top; i_word++) {
+        p_child->fds.p_cloexec[i_word] = p_parent->fds.p_cloexec[i_word];
     }
     spin_unlock_irq(&process_lock, u_flags);
     return b_ok;
 }
 
-/*
- * the descriptors in u_which taken out under the lock and their files put
- * after it, since putting the last reference to a pipe's end wakes
- * whoever waits at the other one, which reaches the scheduler
- */
-static void close_fds(int i_pid, uint64_t u_which)
-{
-    struct file *arr_files[MAX_FDS];
-    size_t sz_count = 0;
+#define CLOSE_BATCH 64
 
-    uint64_t u_flags = spin_lock_irq(&process_lock);
-    struct process *p = slot_for(i_pid);
-    if (p != NULL) {
-        for (int i_at = 0; i_at < MAX_FDS; i_at++) {
-            if ((u_which & (1ull << i_at)) != 0 && p->fds[i_at] != NULL) {
-                arr_files[sz_count++] = p->fds[i_at];
-                p->fds[i_at] = NULL;
+/*
+ * every descriptor, or those marked to close on exec, taken out under the
+ * lock a batch at a time and their files put after it, since putting the
+ * last reference to a pipe's end wakes whoever waits at the other one,
+ * which reaches the scheduler. with every one closed the table goes back
+ * to the room in the slot
+ */
+static void close_fds(int i_pid, bool b_all)
+{
+    struct file *arr_files[CLOSE_BATCH];
+    void *p_grown = NULL;
+    size_t sz_count;
+    int i_at = 0;
+
+    do {
+        sz_count = 0;
+        uint64_t u_flags = spin_lock_irq(&process_lock);
+        struct process *p = slot_for(i_pid);
+        int i_room = (p != NULL) ? p->fds.i_room : 0;
+        for (; i_at < i_room && sz_count < CLOSE_BATCH; i_at++) {
+            struct file *p_file = p->fds.pp_files[i_at];
+            if (p_file != NULL && (b_all || is_cloexec(p, i_at))) {
+                arr_files[sz_count++] = p_file;
+                p->fds.pp_files[i_at] = NULL;
                 mark_cloexec(p, i_at, false);
             }
         }
-    }
-    spin_unlock_irq(&process_lock, u_flags);
+        if (b_all && p != NULL && i_at >= i_room && p_grown == NULL) {
+            p_grown = first_room(p);
+        }
+        spin_unlock_irq(&process_lock, u_flags);
 
-    for (size_t sz_at = 0; sz_at < sz_count; sz_at++) {
-        file_put(arr_files[sz_at]);
-    }
+        for (size_t sz_at = 0; sz_at < sz_count; sz_at++) {
+            file_put(arr_files[sz_at]);
+        }
+    } while (sz_count == CLOSE_BATCH);
+    kfree(p_grown);
 }
 
 /*
@@ -1963,7 +2080,7 @@ void process_fds_release(int i_pid)
     if (!b_ended) {
         return;
     }
-    close_fds(i_pid, ~0ull);
+    close_fds(i_pid, true);
     if (b_leader) {
         tty_session_ended(i_pid);
     }
@@ -1971,10 +2088,7 @@ void process_fds_release(int i_pid)
 
 void process_fds_exec(int i_pid)
 {
-    const struct process *p = slot_for(i_pid);
-    if (p != NULL) {
-        close_fds(i_pid, p->u_cloexec);
-    }
+    close_fds(i_pid, false);
 }
 
 bool process_any_cwd(bool (*p_test)(const char *str_cwd, const void *p_ctx),
@@ -2012,8 +2126,8 @@ void process_map_paths(void (*p_map)(char *str_path, bool b_place,
         if (p->arr_root[0] != '\0') {
             p_map(p->arr_root, true, p_ctx);
         }
-        for (int i_fd = 0; i_fd < MAX_FDS; i_fd++) {
-            struct file *p_file = p->fds[i_fd];
+        for (int i_fd = 0; i_fd < p->fds.i_room; i_fd++) {
+            struct file *p_file = p->fds.pp_files[i_fd];
             if (p_file != NULL && p_file->u_pass != s_u_pass) {
                 p_file->u_pass = s_u_pass;
                 if (p_file->arr_path[0] != '\0') {
@@ -2030,8 +2144,8 @@ size_t process_fd_count(int pid)
     size_t n = 0;
     const struct process *p = slot_for(pid);
     if (p != NULL) {
-        for (int i = 0; i < MAX_FDS; i++) {
-            if (p->fds[i] != NULL) {
+        for (int i = 0; i < p->fds.i_room; i++) {
+            if (p->fds.pp_files[i] != NULL) {
                 n++;
             }
         }

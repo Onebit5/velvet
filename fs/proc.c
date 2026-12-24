@@ -282,7 +282,8 @@ static uint32_t descriptor_mode(const struct proc_ref *p_ref,
                       | ((p_file->u_mode & FILE_WRITE) ? 0300 : 0);
     if (p_ref->u_kind == PROC_KIND_FD_FILE) {
         p_out->u_type = (p_file->e_type == FILE_TYPE_SOCKET) ? S_IFSOCK
-                                                             : S_IFIFO;
+                      : (p_file->e_type == FILE_TYPE_ANON) ? 0
+                      : S_IFIFO;
         p_out->u_ino = (uint32_t)file_ino(p_file);
         u_mode = p_out->u_type | 0600;
     } else {

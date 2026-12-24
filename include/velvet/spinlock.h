@@ -45,6 +45,7 @@ enum lock_rank {
      */
     LOCK_RANK_FIFO = 1,
     LOCK_RANK_PIPE,
+    LOCK_RANK_EVENTFD,          /* an eventfd's count, the same as a pipe */
     /*
      * the threads waiting on futexes, which wake threads and read the
      * word they wait on, a fault in that read taking the memory's lock
@@ -70,6 +71,11 @@ enum lock_rank {
      * and while the process table is looked in for it
      */
     LOCK_RANK_ALARM,
+    /*
+     * what a timerfd is set to, held while its timer is set or stopped,
+     * which its expiry does not take
+     */
+    LOCK_RANK_TIMERFD,
     /*
      * the timers, whose expiries run under it and wake threads and raise
      * signals: above anything a timer is set under, below what it wakes
